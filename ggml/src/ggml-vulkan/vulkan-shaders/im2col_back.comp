@@ -1,0 +1,78 @@
+#version 450
+
+// Gradient of im2col (a.k.a. col2im for 2D), F32 only.
+// One invocation computes one element of the input-gradient tensor by GATHERING
+// from the im2col gradient tensor. No atomics needed: every dst element is
+// written by exactly one thread.
+//
+// dst (input gradient) layout: [IW, IH, IC, N]  (contiguous F32)
+// src0 (im2col gradient) layout: [IC*KH*KW, OW, OH, N] (contiguous F32)
+// src1 (kernel) is only used for its shape (KW = ne0, KH = ne1).
+//
+// Mirrors ggml_compute_forward_im2col_back_f32() in ggml-cpu/ops.cpp exactly,
+// including the stride divisibility checks for s0/s1.
+
+layout(push_constant) uniform parameter {
+    uint IC;
+    uint IW; uint IH;
+    uint OW; uint OH;
+    uint KW; uint KH;
+    uint CHW;
+    int s0; int s1;
+    int p0; int p1;
+    int d0; int d1;
+    uint total;
+} p;
+
+layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;
+
+layout (binding = 0) readonly buffer G { float grad[]; };
+layout (binding = 1) readonly buffer K { float kern[]; }; // unused; shape only
+layout (binding = 2) writeonly buffer D { float dst[]; };
+
+void im2col_back(const uint idx) {
+    const uint iw = idx % p.IW;
+    const uint ih = (idx / p.IW) % p.IH;
+    const uint ic = (idx / (p.IW * p.IH)) % p.IC;
+    const uint n = idx / (p.IW * p.IH * p.IC);
+
+    const uint KHW = p.KH * p.KW;
+    float sum = 0.0;
+
+    for (uint kh = 0; kh < p.KH; ++kh) {
+        for (uint kw = 0; kw < p.KW; ++kw) {
+            // CPU: tmpw = iiw + p0 - ikw*d0; skip if tmpw % s0 != 0
+            const int tmpw = int(iw) + p.p0 - int(kw) * p.d0;
+            if (tmpw % p.s0 != 0) {
+                continue;
+            }
+            const int iow = tmpw / p.s0;
+
+            const int tmph = int(ih) + p.p1 - int(kh) * p.d1;
+            if (tmph % p.s1 != 0) {
+                continue;
+            }
+            const int ioh = tmph / p.s1;
+
+            if (iow < 0 || uint(iow) >= p.OW || ioh < 0 || uint(ioh) >= p.OH) {
+                continue;
+            }
+
+            const uint gidx = ((n * p.OH + uint(ioh)) * p.OW + uint(iow)) * p.CHW
+                            + ic * KHW + kh * p.KW + kw;
+            sum += grad[gidx];
+        }
+    }
+
+    dst[idx] = sum;
+}
+
+void main() {
+    const uint lane = gl_GlobalInvocationID.x;
+    const uint stride = gl_NumWorkGroups.x * gl_NumWorkGroups.y * 256;
+    uint idx = gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256 + lane;
+    while (idx < p.total) {
+        im2col_back(idx);
+        idx += stride;
+    }
+}

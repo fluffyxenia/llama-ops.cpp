@@ -562,6 +562,18 @@ struct vk_op_im2col_push_constants {
     uint32_t batch_IC;
 };
 
+struct vk_op_im2col_back_push_constants {
+    uint32_t IC;
+    uint32_t IW; uint32_t IH;
+    uint32_t OW; uint32_t OH;
+    uint32_t KW; uint32_t KH;
+    uint32_t CHW;
+    int32_t s0; int32_t s1;
+    int32_t p0; int32_t p1;
+    int32_t d0; int32_t d1;
+    uint32_t total;
+};
+
 struct vk_op_im2col_3d_push_constants {
     uint64_t dst_addr;
     uint32_t nb10;
@@ -647,6 +659,17 @@ struct vk_op_pool2d_push_constants {
     uint32_t OC;
     uint32_t pelements;
     uint32_t op;
+    int32_t k0; int32_t k1;
+    int32_t s0; int32_t s1;
+    int32_t p0; int32_t p1;
+};
+
+struct vk_op_pool2d_back_push_constants {
+    uint32_t IW; uint32_t IH;
+    uint32_t OW; uint32_t OH;
+    uint32_t planes;
+    uint32_t total;
+    uint32_t op; // 0 = MAX, 1 = AVG
     int32_t k0; int32_t k1;
     int32_t s0; int32_t s1;
     int32_t p0; int32_t p1;

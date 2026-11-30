@@ -3642,6 +3642,8 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
         IM2COL()
     }
 
+    ggml_vk_create_pipeline(device, device->pipeline_im2col_back_f32, "im2col_back_f32", im2col_back_f32_len, im2col_back_f32_data, "main", 3, sizeof(vk_op_im2col_back_push_constants), {256, 1, 1}, {256}, 1, true);
+
     ggml_vk_create_pipeline(device, device->pipeline_timestep_embedding_f32, "timestep_embedding_f32", timestep_embedding_f32_len, timestep_embedding_f32_data, "main", 2, sizeof(vk_op_timestep_embedding_push_constants), {256, 1, 1}, {}, 1);
 
     ggml_vk_create_pipeline(device, device->pipeline_conv_transpose_1d_f32, "conv_transpose_1d_f32", conv_transpose_1d_f32_len, conv_transpose_1d_f32_data, "main", 3, sizeof(vk_op_conv_transpose_1d_push_constants), {1, 1, 1}, {}, 1);
@@ -3650,6 +3652,11 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
     ggml_vk_create_pipeline(device, device->pipeline_col2im_1d_bf16, "col2im_1d_bf16", col2im_1d_bf16_len, col2im_1d_bf16_data, "main", 2, sizeof(vk_op_col2im_1d_push_constants), {256, 1, 1}, {}, 1, true);
 
     ggml_vk_create_pipeline(device, device->pipeline_out_prod_f32, "out_prod_f32", out_prod_f32_len, out_prod_f32_data, "main", 3, sizeof(vk_op_binary_push_constants), {256, 1, 1}, {}, 1);
+    // 16-bit *storage* is a hard requirement for ggml's Vulkan backend on every
+    // device (see vk11_features.storageBuffer16BitAccess check above), even when
+    // float16 *arithmetic* (device->fp16) is unavailable, as on V3D. This shader
+    // only reads F16 from a buffer and converts to F32, so it is always usable.
+    ggml_vk_create_pipeline(device, device->pipeline_out_prod_f16, "out_prod_f16", out_prod_f16_len, out_prod_f16_data, "main", 3, sizeof(vk_op_binary_push_constants), {256, 1, 1}, {}, 1);
 
     ggml_vk_create_pipeline(device, device->pipeline_snake_f32,  "snake_f32",  snake_f32_len,  snake_f32_data,  "main", 4, sizeof(vk_op_snake_push_constants), {256, 1, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_snake_f16,  "snake_f16",  snake_f16_len,  snake_f16_data,  "main", 4, sizeof(vk_op_snake_push_constants), {256, 1, 1}, {}, 1);
@@ -3660,6 +3667,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
     if (device->subgroup_arithmetic && device->subgroup_require_full_support) {
         ggml_vk_create_pipeline(device, device->pipeline_pool2d_subgroup_f32, "pool2d_subgroup_f32", pool2d_subgroup_f32_len, pool2d_subgroup_f32_data, "main", 2, sizeof(vk_op_pool2d_push_constants), {1, 1, 1}, {128}, 1, false, true, device->subgroup_size);
     }
+    ggml_vk_create_pipeline(device, device->pipeline_pool2d_back_f32, "pool2d_back_f32", pool2d_back_f32_len, pool2d_back_f32_data, "main", 3, sizeof(vk_op_pool2d_back_push_constants), {256, 1, 1}, {256}, 1, true);
 
     ggml_vk_create_pipeline(device, device->pipeline_rwkv_wkv6_f32, "rwkv_wkv6_f32", rwkv_wkv6_f32_len, rwkv_wkv6_f32_data, "main", 7, sizeof(vk_op_rwkv_wkv6_push_constants), {1, 1, 1}, {device->subgroup_size}, 1);
 
@@ -8850,6 +8858,9 @@ static vk_pipeline ggml_vk_op_get_pipeline(ggml_backend_vk_context * ctx, const 
         if (src0->type == GGML_TYPE_F32 && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32) {
             return ctx->device->pipeline_out_prod_f32;
         }
+        if (src0->type == GGML_TYPE_F16 && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32) {
+            return ctx->device->pipeline_out_prod_f16;
+        }
         return nullptr;
     case GGML_OP_CONCAT: {
         if (!ggml_vk_concat_supported(src0, src1, dst)) {
@@ -9241,6 +9252,11 @@ static vk_pipeline ggml_vk_op_get_pipeline(ggml_backend_vk_context * ctx, const 
             return ctx->device->pipeline_im2col_f32_f16;
         }
         return nullptr;
+    case GGML_OP_IM2COL_BACK:
+        if (src0->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32) {
+            return ctx->device->pipeline_im2col_back_f32;
+        }
+        return nullptr;
     case GGML_OP_IM2COL_3D:
         if (src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32) {
             return ctx->device->pipeline_im2col_3d_f32;
@@ -9278,6 +9294,11 @@ static vk_pipeline ggml_vk_op_get_pipeline(ggml_backend_vk_context * ctx, const 
                 return ctx->device->pipeline_pool2d_subgroup_f32;
             }
             return ctx->device->pipeline_pool2d_f32;
+        }
+        return nullptr;
+    case GGML_OP_POOL_2D_BACK:
+        if (src0->type == GGML_TYPE_F32 && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32) {
+            return ctx->device->pipeline_pool2d_back_f32;
         }
         return nullptr;
     case GGML_OP_RWKV_WKV6:
@@ -9675,6 +9696,13 @@ static void ggml_vk_op_f32(ggml_backend_vk_context * ctx, vk_context& subctx, co
             elements = { x_elements, OW, OH * batch };
             elements[1] = std::min(elements[1], ctx->device->properties.limits.maxComputeWorkGroupCount[1]);
             elements[2] = std::min(elements[2], ctx->device->properties.limits.maxComputeWorkGroupCount[2]);
+        } break;
+    case GGML_OP_IM2COL_BACK:
+    case GGML_OP_POOL_2D_BACK:
+        {
+            const uint32_t wgs = (uint32_t)CEIL_DIV(ggml_nelements(dst), 256);
+            const uint32_t max_x = ctx->device->properties.limits.maxComputeWorkGroupCount[0];
+            elements = { std::min(wgs, max_x), CEIL_DIV(wgs, max_x), 1 };
         } break;
     case GGML_OP_IM2COL_3D:
         {
@@ -11886,6 +11914,32 @@ void ggml_vk_im2col(ggml_backend_vk_context * ctx, vk_context& subctx, const ggm
     });
 }
 
+void ggml_vk_im2col_back(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
+    const int32_t * opts = (const int32_t *) dst->op_params;
+    const int32_t s0 = opts[0];
+    const int32_t s1 = opts[1];
+    const int32_t p0 = opts[2];
+    const int32_t p1 = opts[3];
+    const int32_t d0 = opts[4];
+    const int32_t d1 = opts[5];
+    const bool is_2D = opts[6] == 1;
+
+    const uint32_t IW = (uint32_t) dst->ne[0];
+    const uint32_t IH = is_2D ? (uint32_t) dst->ne[1] : 1;
+    const uint32_t IC = is_2D ? (uint32_t) dst->ne[2] : (uint32_t) dst->ne[1];
+    const uint32_t OW = (uint32_t) src0->ne[1];
+    const uint32_t OH = is_2D ? (uint32_t) src0->ne[2] : 1;
+    const uint32_t KW = (uint32_t) src1->ne[0];
+    const uint32_t KH = is_2D ? (uint32_t) src1->ne[1] : 1;
+    const uint32_t CHW = IC * KH * KW;
+    const uint32_t total = (uint32_t) ggml_nelements(dst);
+
+    ggml_vk_op_f32<vk_op_im2col_back_push_constants>(ctx, subctx, src0, src1, nullptr, nullptr, dst, GGML_OP_IM2COL_BACK, {
+        IC, IW, IH, OW, OH, KW, KH, CHW,
+        s0, s1, p0, p1, d0, d1, total
+    });
+}
+
 void ggml_vk_im2col_3d(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
     GGML_TENSOR_BINARY_OP_LOCALS
 
@@ -12102,6 +12156,21 @@ void ggml_vk_pool_2d(ggml_backend_vk_context * ctx, vk_context& subctx, const gg
         parallel_elements,
         op,
         k0, k1, s0, s1, p0, p1,
+    });
+}
+
+void ggml_vk_pool2d_back(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
+    const int32_t * opts = (const int32_t *) dst->op_params;
+    const uint32_t IW = (uint32_t) src1->ne[0];
+    const uint32_t IH = (uint32_t) src1->ne[1];
+    const uint32_t OW = (uint32_t) src0->ne[0];
+    const uint32_t OH = (uint32_t) src0->ne[1];
+    const uint32_t total = (uint32_t) ggml_nelements(dst);
+    const uint32_t planes = total / (IW * IH);
+
+    ggml_vk_op_f32<vk_op_pool2d_back_push_constants>(ctx, subctx, src0, src1, nullptr, nullptr, dst, GGML_OP_POOL_2D_BACK, {
+        IW, IH, OW, OH, planes, total, (uint32_t) opts[0],
+        opts[1], opts[2], opts[3], opts[4], opts[5], opts[6],
     });
 }
 
@@ -12806,6 +12875,10 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
         ggml_vk_im2col(ctx, compute_ctx, src0, src1, node);
 
         break;
+    case GGML_OP_IM2COL_BACK:
+        ggml_vk_im2col_back(ctx, compute_ctx, src0, src1, node);
+
+        break;
     case GGML_OP_IM2COL_3D:
         ggml_vk_im2col_3d(ctx, compute_ctx, src0, src1, node);
 
@@ -12828,6 +12901,10 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
         break;
     case GGML_OP_POOL_2D:
         ggml_vk_pool_2d(ctx, compute_ctx, src0, node);
+
+        break;
+    case GGML_OP_POOL_2D_BACK:
+        ggml_vk_pool2d_back(ctx, compute_ctx, src0, src1, node);
 
         break;
     case GGML_OP_CONV_2D:
@@ -15872,8 +15949,14 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
         case GGML_OP_OPT_STEP_SGD:
             return ggml_is_contiguous(op->src[0]) && op->src[0]->type == GGML_TYPE_F32;
         case GGML_OP_OUT_PROD:
-            return ggml_is_contiguous(op->src[0]) && op->src[0]->type == GGML_TYPE_F32
-                && ggml_is_contiguous(op->src[1]) && op->src[1]->type == GGML_TYPE_F32
+            // Vulkan's out_prod shader uses src1's nb[] strides directly, so a
+            // transposed src1 (as produced by matmul backward) is fine. Only
+            // src0 must be contiguous, matching the CPU backend's own rule.
+            return ggml_is_contiguous(op->src[0])
+                && (op->src[0]->type == GGML_TYPE_F32 || op->src[0]->type == GGML_TYPE_F16)
+                && op->src[1]->type == GGML_TYPE_F32
+                && op->src[1]->nb[0] % sizeof(float) == 0
+                && op->src[1]->nb[1] % sizeof(float) == 0
                 && op->type == GGML_TYPE_F32;
         case GGML_OP_LOG:
         case GGML_OP_TRI:
@@ -16018,6 +16101,10 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
             return ggml_is_contiguous(op->src[1])
                 && op->src[1]->type == GGML_TYPE_F32
                 && (op->type == GGML_TYPE_F32 || op->type == GGML_TYPE_F16);
+        case GGML_OP_IM2COL_BACK:
+            return ggml_is_contiguous(op->src[0]) && op->src[0]->type == GGML_TYPE_F32
+                && ggml_is_contiguous(op->src[1]) && op->src[1]->type == GGML_TYPE_F32
+                && ggml_is_contiguous(op) && op->type == GGML_TYPE_F32;
         case GGML_OP_IM2COL_3D:
             return op->src[1]->type == GGML_TYPE_F32
                 && (op->type == GGML_TYPE_F32 || op->type == GGML_TYPE_F16);
@@ -16030,6 +16117,10 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
             return ggml_is_contiguous(op->src[0]) && op->src[0]->type == GGML_TYPE_F32;
         case GGML_OP_POOL_2D:
             return ggml_is_contiguous(op->src[0]) && op->src[0]->type == GGML_TYPE_F32;
+        case GGML_OP_POOL_2D_BACK:
+            return ggml_is_contiguous(op->src[0]) && op->src[0]->type == GGML_TYPE_F32
+                && ggml_is_contiguous(op->src[1]) && op->src[1]->type == GGML_TYPE_F32
+                && ggml_is_contiguous(op) && op->type == GGML_TYPE_F32;
         case GGML_OP_RWKV_WKV6:
         case GGML_OP_RWKV_WKV7:
             return true; // all inputs are contiguous, see ggml.c

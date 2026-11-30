@@ -1132,7 +1132,10 @@ void process_shaders() {
         }
     }
 
+    string_to_spv("im2col_back_f32", "im2col_back.comp", {});
+
     string_to_spv("out_prod_f32", "out_prod.comp", {});
+    string_to_spv("out_prod_f16", "out_prod_f16.comp", {});
 
     string_to_spv("timestep_embedding_f32", "timestep_embedding.comp", merge_maps(base_dict, {{"A_TYPE", "float"}, {"D_TYPE", "float"}}));
 
@@ -1148,6 +1151,7 @@ void process_shaders() {
     string_to_spv("pool1d_f32", "pool1d.comp", merge_maps(base_dict, {{"A_TYPE", "float"}, {"D_TYPE", "float"}}));
     string_to_spv("pool2d_f32", "pool2d.comp", merge_maps(base_dict, {{"A_TYPE", "float"}, {"D_TYPE", "float"}}));
     string_to_spv("pool2d_subgroup_f32", "pool2d.comp", merge_maps(base_dict, {{"A_TYPE", "float"}, {"D_TYPE", "float"}, {"USE_SUBGROUP", "1"}}));
+    string_to_spv("pool2d_back_f32", "pool2d_back.comp", {});
 
     string_to_spv("rwkv_wkv6_f32", "wkv6.comp", merge_maps(base_dict, {{"A_TYPE", "float"}}));
 
