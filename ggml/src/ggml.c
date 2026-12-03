@@ -7192,7 +7192,12 @@ static void ggml_compute_backward(
                 memcpy(&scale,    (const float *) tensor->op_params + 0, sizeof(float));
                 memcpy(&max_bias, (const float *) tensor->op_params + 1, sizeof(float));
 
-                ggml_add_or_set(ctx, cgraph, isrc0, ggml_soft_max_ext_back(ctx, grad, tensor, scale, max_bias));
+                // Vulkan's soft_max_back shader assumes contiguous, flat row-major
+                // inputs; attention gradients reaching here are commonly a transposed
+                // view. Insert conts so the op is dispatchable on every backend.
+                struct ggml_tensor * sm_grad = ggml_is_contiguous(grad) ? grad : ggml_cont(ctx, grad);
+                struct ggml_tensor * sm_out  = ggml_is_contiguous(tensor) ? tensor : ggml_cont(ctx, tensor);
+                ggml_add_or_set(ctx, cgraph, isrc0, ggml_soft_max_ext_back(ctx, sm_grad, sm_out, scale, max_bias));
             }
             GGML_ASSERT((!src1 || !src1_needs_grads) && "backward pass for softmax mask not implemented");
         } break;
