@@ -1841,6 +1841,14 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
 
         // chip specific tuning
         if ((device->architecture == AMD_GCN) && (device->driver_id != vk::DriverId::eAmdProprietary)) {
+            // GCN has 64-wide waves but no matrix cores. The generic non-coopmat
+            // F32 tile (BLOCK=128, WM=64, WN=32, TM=4, TN=2) gives each thread
+            // ~32 accumulators with only two waves per workgroup, which is a
+            // poor fit for GCN's register file and latency hiding. Reuse the
+            // GCN-tuned shape already hand-picked for quantized MMQ on this
+            // hardware family for the plain F32 path as well: 256 threads,
+            // WM=WN=16, TM=TN=2 -> ~16 accumulators per thread.
+            m_warptile = { 256, 64, 64, 32, 16, 16, 2, 2, 2, 1, 16 };
             m_warptile_mmq = m_warptile_mmq_int = { 256, 64, 64, 32, 16, 16, 2, 2, 2, 1, 16 };
             m_warptile_mmqid = m_warptile_mmqid_int = { 256, 64, 64, 32, 16, 16, 2, 2, 2, 1, 16 };
         } else if (device->vendor_id == VK_VENDOR_ID_AMD && device->coopmat_support && device->driver_id != vk::DriverId::eAmdProprietary) {
