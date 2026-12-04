@@ -637,6 +637,36 @@ struct vk_op_conv_transpose_1d_push_constants {
     int32_t s0;
 };
 
+struct vk_op_upscale_back_push_constants {
+    uint32_t W, H, C, N;
+    uint32_t OW, OH, OC, ON;
+    uint32_t nb0, nb1, nb2, nb3;
+    uint32_t nb10, nb11, nb12, nb13;
+    float sf0, sf1, sf2, sf3;
+    float pixel_offset;
+    uint32_t tid_offset;
+};
+
+struct vk_op_conv_transpose_1d_back_push_constants {
+    uint32_t K;
+    uint32_t Cout;
+    uint32_t Cin;
+    uint32_t KL;
+    uint32_t L;
+    uint32_t N;
+
+    uint32_t nb01;
+    uint32_t nb02;
+    uint32_t nb11;
+    uint32_t nb12;
+    uint32_t nb1;
+    uint32_t nb2;
+
+    int32_t s0;
+    int32_t p0;
+    int32_t d0;
+};
+
 struct vk_op_snake_push_constants {
     uint32_t ne0;
     uint32_t ne1;

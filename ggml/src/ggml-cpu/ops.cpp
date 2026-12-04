@@ -6696,6 +6696,102 @@ void ggml_compute_forward_conv_transpose_1d(
     }
 }
 
+// src0: kernel [K, Cout, Cin], src1: grad [KL, Cout, N], src2: input shape [L, Cin, N]
+// dst: d(input) [L, Cin, N]
+static void ggml_compute_forward_conv_transpose_1d_back_input_f32(
+        const ggml_compute_params * params, ggml_tensor * dst) {
+    const ggml_tensor * w  = dst->src[0];
+    const ggml_tensor * dy = dst->src[1];
+
+    if (params->ith != 0) {
+        return;
+    }
+    memset(dst->data, 0, ggml_nbytes(dst));
+
+    const int32_t s0 = ((const int32_t *) dst->op_params)[0];
+    const int32_t p0 = ((const int32_t *) dst->op_params)[1];
+    const int32_t d0 = ((const int32_t *) dst->op_params)[2];
+
+    const int64_t K = w->ne[0], Cout = w->ne[1], Cin = w->ne[2];
+    const int64_t KL = dy->ne[0], N = dy->ne[2];
+    const int64_t L = dst->ne[0];
+
+    for (int64_t n = 0; n < N; ++n) {
+        for (int64_t t = 0; t < L; ++t) {
+            for (int64_t c = 0; c < Cin; ++c) {
+                float sum = 0.0f;
+                for (int64_t k = 0; k < K; ++k) {
+                    const int64_t j = t*s0 + d0*k - p0;
+                    if (j < 0 || j >= KL) {
+                        continue;
+                    }
+                    for (int64_t o = 0; o < Cout; ++o) {
+                        const float gv = *(const float *) ((const char *) dy->data + j*dy->nb[0] + o*dy->nb[1] + n*dy->nb[2]);
+                        const float wv = *(const float *) ((const char *) w->data  + k*w->nb[0]  + o*w->nb[1]  + c*w->nb[2]);
+                        sum += gv*wv;
+                    }
+                }
+                *(float *) ((char *) dst->data + t*dst->nb[0] + c*dst->nb[1] + n*dst->nb[2]) = sum;
+            }
+        }
+    }
+}
+
+void ggml_compute_forward_conv_transpose_1d_back_input(
+        const ggml_compute_params * params, ggml_tensor * dst) {
+    GGML_ASSERT(dst->src[0]->type == GGML_TYPE_F32);
+    GGML_ASSERT(dst->src[1]->type == GGML_TYPE_F32);
+    ggml_compute_forward_conv_transpose_1d_back_input_f32(params, dst);
+}
+
+// src0: input [L, Cin, N], src1: grad [KL, Cout, N], src2: kernel shape [K, Cout, Cin]
+// dst: d(kernel) [K, Cout, Cin]
+static void ggml_compute_forward_conv_transpose_1d_back_kernel_f32(
+        const ggml_compute_params * params, ggml_tensor * dst) {
+    const ggml_tensor * x  = dst->src[0];
+    const ggml_tensor * dy = dst->src[1];
+
+    if (params->ith != 0) {
+        return;
+    }
+    memset(dst->data, 0, ggml_nbytes(dst));
+
+    const int32_t s0 = ((const int32_t *) dst->op_params)[0];
+    const int32_t p0 = ((const int32_t *) dst->op_params)[1];
+    const int32_t d0 = ((const int32_t *) dst->op_params)[2];
+
+    const int64_t K = dst->ne[0], Cout = dst->ne[1], Cin = dst->ne[2];
+    const int64_t KL = dy->ne[0], N = dy->ne[2];
+    const int64_t L = x->ne[0];
+
+    for (int64_t k = 0; k < K; ++k) {
+        for (int64_t o = 0; o < Cout; ++o) {
+            for (int64_t c = 0; c < Cin; ++c) {
+                float sum = 0.0f;
+                for (int64_t n = 0; n < N; ++n) {
+                    for (int64_t t = 0; t < L; ++t) {
+                        const int64_t j = t*s0 + d0*k - p0;
+                        if (j < 0 || j >= KL) {
+                            continue;
+                        }
+                        const float gv = *(const float *) ((const char *) dy->data + j*dy->nb[0] + o*dy->nb[1] + n*dy->nb[2]);
+                        const float xv = *(const float *) ((const char *) x->data  + t*x->nb[0]  + c*x->nb[1]  + n*x->nb[2]);
+                        sum += gv*xv;
+                    }
+                }
+                *(float *) ((char *) dst->data + k*dst->nb[0] + o*dst->nb[1] + c*dst->nb[2]) = sum;
+            }
+        }
+    }
+}
+
+void ggml_compute_forward_conv_transpose_1d_back_kernel(
+        const ggml_compute_params * params, ggml_tensor * dst) {
+    GGML_ASSERT(dst->src[0]->type == GGML_TYPE_F32);
+    GGML_ASSERT(dst->src[1]->type == GGML_TYPE_F32);
+    ggml_compute_forward_conv_transpose_1d_back_kernel_f32(params, dst);
+}
+
 // ggml_compute_forward_im2col_f32
 // src0: kernel [OC, IC, KH, KW]
 // src1: image [N, IC, IH, IW]
@@ -8402,6 +8498,70 @@ void ggml_compute_forward_upscale(
     }
 }
 
+// Gradient of bilinear upscale. Mirrors the interpolation in upscale.comp:
+// c = (i + pixel_offset)/sf - pixel_offset, c0 = floor(c), d = c - c0,
+// source neighbors are clamp(c0, 0, n-1) and clamp(c0+1, 0, n-1).
+// Scatter-accumulate is safe here because the CPU path is single-threaded.
+void ggml_compute_forward_upscale_back(const ggml_compute_params * params, ggml_tensor * dst) {
+    const ggml_tensor * g = dst->src[0]; // gradient, shape of forward output
+    const ggml_tensor * x = dst->src[1]; // forward input (shape only)
+
+    if (params->ith != 0) {
+        return;
+    }
+    memset(dst->data, 0, ggml_nbytes(dst));
+
+    const int32_t mode = ((const int32_t *) dst->op_params)[0];
+
+    const int64_t W = x->ne[0], H = x->ne[1], C = x->ne[2], N = x->ne[3];
+    const int64_t OW = g->ne[0], OH = g->ne[1], OC = g->ne[2], ON = g->ne[3];
+
+    float sf0 = (float) OW / W;
+    float sf1 = (float) OH / H;
+    float sf2 = (float) OC / C;
+    float sf3 = (float) ON / N;
+    float pixel_offset = 0.5f;
+    if (mode & GGML_SCALE_FLAG_ALIGN_CORNERS) {
+        if (OW > 1 && W > 1) sf0 = (float) (OW - 1) / (W - 1);
+        if (OH > 1 && H > 1) sf1 = (float) (OH - 1) / (H - 1);
+        pixel_offset = 0.0f;
+    }
+
+    for (int64_t i13 = 0; i13 < ON; ++i13) {
+        const int64_t i03 = (int64_t) (i13 / sf3);
+        for (int64_t i12 = 0; i12 < OC; ++i12) {
+            const int64_t i02 = (int64_t) (i12 / sf2);
+            for (int64_t i11 = 0; i11 < OH; ++i11) {
+                const float cy = (i11 + pixel_offset) / sf1 - pixel_offset;
+                const float fy = floorf(cy);
+                const float dy = cy - fy;
+                int64_t y0 = (int64_t) fy; if (y0 < 0) y0 = 0; if (y0 >= H) y0 = H - 1;
+                int64_t y1 = (int64_t) fy + 1; if (y1 >= H) y1 = H - 1;
+                const float wy0 = 1.0f - dy, wy1 = dy;
+                for (int64_t i10 = 0; i10 < OW; ++i10) {
+                    const float cx = (i10 + pixel_offset) / sf0 - pixel_offset;
+                    const float fx = floorf(cx);
+                    const float dx = cx - fx;
+                    int64_t x0 = (int64_t) fx; if (x0 < 0) x0 = 0; if (x0 >= W) x0 = W - 1;
+                    int64_t x1 = (int64_t) fx + 1; if (x1 >= W) x1 = W - 1;
+                    const float wx0 = 1.0f - dx, wx1 = dx;
+
+                    const float gr = *(const float *) ((const char *) g->data + i10*g->nb[0] + i11*g->nb[1] + i12*g->nb[2] + i13*g->nb[3]);
+
+                    const float w00 = gr * wx0 * wy0;
+                    const float w01 = gr * wx1 * wy0;
+                    const float w10 = gr * wx0 * wy1;
+                    const float w11 = gr * wx1 * wy1;
+
+                    *(float *) ((char *) dst->data + x0*dst->nb[0] + y0*dst->nb[1] + i02*dst->nb[2] + i03*dst->nb[3]) += w00;
+                    *(float *) ((char *) dst->data + x1*dst->nb[0] + y0*dst->nb[1] + i02*dst->nb[2] + i03*dst->nb[3]) += w01;
+                    *(float *) ((char *) dst->data + x0*dst->nb[0] + y1*dst->nb[1] + i02*dst->nb[2] + i03*dst->nb[3]) += w10;
+                    *(float *) ((char *) dst->data + x1*dst->nb[0] + y1*dst->nb[1] + i02*dst->nb[2] + i03*dst->nb[3]) += w11;
+                }
+            }
+        }
+    }
+}
 
 // ggml_compute_forward_pad
 

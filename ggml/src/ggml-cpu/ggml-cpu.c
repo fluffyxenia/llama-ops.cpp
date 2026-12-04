@@ -1952,6 +1952,14 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
             {
                 ggml_compute_forward_conv_transpose_1d(params, tensor);
             } break;
+        case GGML_OP_CONV_TRANSPOSE_1D_BACK_INPUT:
+            {
+                ggml_compute_forward_conv_transpose_1d_back_input(params, tensor);
+            } break;
+        case GGML_OP_CONV_TRANSPOSE_1D_BACK_KERNEL:
+            {
+                ggml_compute_forward_conv_transpose_1d_back_kernel(params, tensor);
+            } break;
         case GGML_OP_IM2COL:
             {
                 ggml_compute_forward_im2col(params, tensor);
@@ -1999,6 +2007,10 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
         case GGML_OP_UPSCALE:
             {
                 ggml_compute_forward_upscale(params, tensor);
+            } break;
+        case GGML_OP_UPSCALE_BACK:
+            {
+                ggml_compute_forward_upscale_back(params, tensor);
             } break;
         case GGML_OP_PAD:
             {
@@ -2429,6 +2441,12 @@ static int ggml_get_n_tasks(struct ggml_tensor * node, int n_threads) {
         case GGML_OP_CONV_TRANSPOSE_2D:
             {
                 n_tasks = n_threads;
+            } break;
+        case GGML_OP_CONV_TRANSPOSE_1D_BACK_INPUT:
+        case GGML_OP_CONV_TRANSPOSE_1D_BACK_KERNEL:
+        case GGML_OP_UPSCALE_BACK:
+            {
+                n_tasks = 1;
             } break;
         case GGML_OP_POOL_1D:
         case GGML_OP_POOL_2D:

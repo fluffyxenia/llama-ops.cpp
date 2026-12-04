@@ -1,0 +1,101 @@
+#version 450
+
+#include "types.glsl"
+
+// Gradient of bilinear upscale. One thread per source (destination) element;
+// it gathers contributions from the output pixels that sample it, so no
+// floating-point atomics are needed.
+// binding 0: gradient [OW, OH, OC, ON]
+// binding 1: d(input) [W, H, C, N]
+
+layout (binding = 0) readonly buffer B {B_TYPE data_b[];};
+layout (binding = 1) writeonly buffer D {D_TYPE data_d[];};
+
+layout (local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+layout (push_constant) uniform parameter {
+    uint32_t W;
+    uint32_t H;
+    uint32_t C;
+    uint32_t N;
+    uint32_t OW;
+    uint32_t OH;
+    uint32_t OC;
+    uint32_t ON;
+    uint32_t nb0;
+    uint32_t nb1;
+    uint32_t nb2;
+    uint32_t nb3;
+    uint32_t nb10;
+    uint32_t nb11;
+    uint32_t nb12;
+    uint32_t nb13;
+    float sf0;
+    float sf1;
+    float sf2;
+    float sf3;
+    float pixel_offset;
+    uint32_t tid_offset;
+} p;
+
+float axis_weight(int idx, int src, float sf, int n) {
+    const float c = (float(idx) + p.pixel_offset) / sf - p.pixel_offset;
+    const float cf = floor(c);
+    const float d = c - cf;
+    const int c0 = int(max(cf, 0.0f));
+    const int c1 = int(min(cf + 1.0f, float(n - 1)));
+    float w = 0.0f;
+    if (src == c0) {
+        w += 1.0f - d;
+    }
+    if (src == c1) {
+        w += d;
+    }
+    return w;
+}
+
+void main() {
+    const uint32_t tid = gl_GlobalInvocationID.x + p.tid_offset;
+    const uint32_t total = p.W * p.H * p.C * p.N;
+    if (tid >= total) {
+        return;
+    }
+
+    const uint32_t i00 = tid % p.W;
+    const uint32_t i01 = (tid / p.W) % p.H;
+    const uint32_t i02 = (tid / (p.W * p.H)) % p.C;
+    const uint32_t i03 = tid / (p.W * p.H * p.C);
+
+    float sum = 0.0f;
+
+    const int bx0 = int(floor((float(i00) - 1.0f + p.pixel_offset) * p.sf0 - p.pixel_offset)) - 2;
+    const int bx1 = int(ceil ((float(i00) + 1.0f + p.pixel_offset) * p.sf0 - p.pixel_offset)) + 2;
+    const int by0 = int(floor((float(i01) - 1.0f + p.pixel_offset) * p.sf1 - p.pixel_offset)) - 2;
+    const int by1 = int(ceil ((float(i01) + 1.0f + p.pixel_offset) * p.sf1 - p.pixel_offset)) + 2;
+
+    const int ix0 = max(bx0, 0);
+    const int ix1 = min(bx1, int(p.OW) - 1);
+    const int iy0 = max(by0, 0);
+    const int iy1 = min(by1, int(p.OH) - 1);
+
+    for (uint32_t i12 = uint32_t(float(i02) * p.sf2); i12 < uint32_t(float(i02 + 1) * p.sf2); ++i12) {
+        for (uint32_t i13 = uint32_t(float(i03) * p.sf3); i13 < uint32_t(float(i03 + 1) * p.sf3); ++i13) {
+            for (int i11 = iy0; i11 <= iy1; ++i11) {
+                const float wy = axis_weight(i11, int(i01), p.sf1, int(p.H));
+                if (wy == 0.0f) {
+                    continue;
+                }
+                for (int i10 = ix0; i10 <= ix1; ++i10) {
+                    const float wx = axis_weight(i10, int(i00), p.sf0, int(p.W));
+                    if (wx == 0.0f) {
+                        continue;
+                    }
+                    const float g = data_b[uint32_t(i10)*p.nb10 + uint32_t(i11)*p.nb11 + i12*p.nb12 + i13*p.nb13];
+                    sum += g * wx * wy;
+                }
+            }
+        }
+    }
+
+    data_d[i00*p.nb0 + i01*p.nb1 + i02*p.nb2 + i03*p.nb3] = D_TYPE(sum);
+}

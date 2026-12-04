@@ -983,6 +983,8 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
                 split_state = handle_generic(src_ss, /*scalar_only =*/ false);
             } break;
             case GGML_OP_CONV_TRANSPOSE_1D:
+            case GGML_OP_CONV_TRANSPOSE_1D_BACK_INPUT:
+            case GGML_OP_CONV_TRANSPOSE_1D_BACK_KERNEL:
             case GGML_OP_IM2COL:
             case GGML_OP_IM2COL_BACK:
             case GGML_OP_IM2COL_3D:
@@ -993,7 +995,8 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
             case GGML_OP_POOL_1D:
             case GGML_OP_POOL_2D:
             case GGML_OP_POOL_2D_BACK:
-            case GGML_OP_UPSCALE: {
+            case GGML_OP_UPSCALE:
+            case GGML_OP_UPSCALE_BACK: {
                 split_state = handle_generic(src_ss, /*scalar_only =*/ true);
             } break;
             case GGML_OP_PAD: {

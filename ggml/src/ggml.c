@@ -1116,9 +1116,12 @@ static const char * GGML_OP_NAME[GGML_OP_COUNT] = {
     "OPT_STEP_SGD",
 
     "GLU",
+    "CONV_TRANSPOSE_1D_BACK_INPUT",
+    "CONV_TRANSPOSE_1D_BACK_KERNEL",
+    "UPSCALE_BACK",
 };
 
-static_assert(GGML_OP_COUNT == 102, "GGML_OP_COUNT != 102");
+static_assert(GGML_OP_COUNT == 105, "GGML_OP_COUNT != 105");
 
 static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
     "none",
@@ -1232,9 +1235,12 @@ static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
     "sgd(x)",
 
     "glu(x)",
+    "conv_transpose_1d_back_input(x)",
+    "conv_transpose_1d_back_kernel(x)",
+    "upscale_back(x)",
 };
 
-static_assert(GGML_OP_COUNT == 102, "GGML_OP_COUNT != 102");
+static_assert(GGML_OP_COUNT == 105, "GGML_OP_COUNT != 105");
 
 static_assert(GGML_OP_POOL_COUNT == 2, "GGML_OP_POOL_COUNT != 2");
 
@@ -4807,6 +4813,42 @@ GGML_API struct ggml_tensor * ggml_conv_transpose_1d(
     return result;
 }
 
+struct ggml_tensor * ggml_conv_transpose_1d_back_input(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * a,
+        struct ggml_tensor  * b,
+        struct ggml_tensor  * c,
+        int                   s0,
+        int                   p0,
+        int                   d0) {
+    struct ggml_tensor * result = ggml_new_tensor(ctx, GGML_TYPE_F32, 4, c->ne);
+    int32_t params[] = { s0, p0, d0 };
+    ggml_set_op_params(result, params, sizeof(params));
+    result->op     = GGML_OP_CONV_TRANSPOSE_1D_BACK_INPUT;
+    result->src[0] = a;
+    result->src[1] = b;
+    result->src[2] = c; // shape only
+    return result;
+}
+
+struct ggml_tensor * ggml_conv_transpose_1d_back_kernel(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * a,
+        struct ggml_tensor  * b,
+        struct ggml_tensor  * c,
+        int                   s0,
+        int                   p0,
+        int                   d0) {
+    struct ggml_tensor * result = ggml_new_tensor(ctx, GGML_TYPE_F32, 4, c->ne);
+    int32_t params[] = { s0, p0, d0 };
+    ggml_set_op_params(result, params, sizeof(params));
+    result->op     = GGML_OP_CONV_TRANSPOSE_1D_BACK_KERNEL;
+    result->src[0] = a;
+    result->src[1] = b;
+    result->src[2] = c; // shape only
+    return result;
+}
+
 // ggml_conv_2d
 
 // a: [OC，IC, KH, KW]
@@ -5245,6 +5287,21 @@ struct ggml_tensor * ggml_upscale(
         enum ggml_scale_mode  mode) {
     GGML_ASSERT(scale_factor > 1);
     return ggml_interpolate_impl(ctx, a, a->ne[0] * scale_factor, a->ne[1] * scale_factor, a->ne[2], a->ne[3], mode);
+}
+
+struct ggml_tensor * ggml_upscale_back(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * a,
+        struct ggml_tensor  * b,
+        uint32_t              mode) {
+    GGML_ASSERT((mode & GGML_SCALE_FLAG_ANTIALIAS) == 0 &&
+                "upscale backward not implemented for antialiased mode");
+    struct ggml_tensor * result = ggml_dup_tensor(ctx, b);
+    ggml_set_op_params_i32(result, 0, (int32_t) mode);
+    result->op     = GGML_OP_UPSCALE_BACK;
+    result->src[0] = a;
+    result->src[1] = b;
+    return result;
 }
 
 struct ggml_tensor * ggml_upscale_ext(
@@ -7000,6 +7057,94 @@ static void ggml_compute_backward(
                 ggml_add_or_set(ctx, cgraph, isrc0, ggml_rms_norm_back(ctx, grad, src0, eps));
             }
         } break;
+        case GGML_OP_NORM: {
+            // y = (x - mean(x)) / sqrt(var(x) + eps), normalized over ne0.
+            // dx = (dy - mean(dy) - y*mean(dy*y)) / sqrt(var + eps).
+            // Decomposed into primitives so every backend can execute it.
+            if (src0_needs_grads) {
+                float eps;
+                memcpy(&eps, tensor->op_params, sizeof(float));
+
+                struct ggml_tensor * xc   = ggml_sub(ctx, src0, ggml_mean(ctx, src0));
+                struct ggml_tensor * var  = ggml_mean(ctx, ggml_sqr(ctx, xc));
+                struct ggml_tensor * std  = ggml_sqrt(ctx, ggml_scale_impl(ctx, var, 1.0f, eps, false));
+
+                struct ggml_tensor * dy_mean = ggml_mean(ctx, grad);
+                struct ggml_tensor * dy_y    = ggml_mean(ctx, ggml_mul(ctx, grad, tensor));
+                struct ggml_tensor * dx = ggml_sub(ctx, grad, dy_mean);
+                dx = ggml_sub(ctx, dx, ggml_mul(ctx, tensor, dy_y));
+                ggml_add_or_set(ctx, cgraph, isrc0, ggml_div(ctx, dx, std));
+            }
+        } break;
+        case GGML_OP_L2_NORM: {
+            // y = x / max(sqrt(sum(x*x)), eps), normalized over ne0.
+            // dx = (dy - y*sum(dy*y)/n) / n.
+            if (src0_needs_grads) {
+                float eps;
+                memcpy(&eps, tensor->op_params, sizeof(float));
+
+                struct ggml_tensor * n = ggml_clamp(ctx,
+                        ggml_sqrt(ctx, ggml_sum_rows(ctx, ggml_sqr(ctx, src0))), eps, INFINITY);
+                struct ggml_tensor * dy_y = ggml_sum_rows(ctx, ggml_mul(ctx, grad, tensor));
+                struct ggml_tensor * dx = ggml_sub(ctx, grad, ggml_mul(ctx, tensor, dy_y));
+                ggml_add_or_set(ctx, cgraph, isrc0, ggml_div(ctx, dx, n));
+            }
+        } break;
+        case GGML_OP_GROUP_NORM: {
+            // Same rule as NORM but mean/variance are taken over ne0*ne1 and a
+            // slice of ne2 (one group) for each batch. Group slices are views
+            // of src0/tensor/grad; their gradients are accumulated back with
+            // ggml_acc_or_set so no dedicated backward op is needed.
+            if (src0_needs_grads) {
+                int n_groups = ((const int32_t *) tensor->op_params)[0];
+                float eps;
+                memcpy(&eps, tensor->op_params + 1, sizeof(float));
+
+                const int64_t ne0 = src0->ne[0];
+                const int64_t ne1 = src0->ne[1];
+                const int64_t ne2 = src0->ne[2];
+                const int64_t ne3 = src0->ne[3];
+                const int64_t group_size = (ne2 + n_groups - 1) / n_groups;
+                const size_t nb1 = src0->nb[1], nb2 = src0->nb[2], nb3 = src0->nb[3];
+
+                for (int g = 0; g < n_groups; ++g) {
+                    const int64_t start = g * group_size;
+                    const int64_t step  = group_size < (ne2 - start) ? group_size : (ne2 - start);
+                    if (step <= 0) {
+                        break;
+                    }
+
+                    struct ggml_tensor * xg = ggml_view_4d(ctx, src0, ne0, ne1, step, ne3,
+                                                           nb1, nb2, nb3, start * nb2);
+                    struct ggml_tensor * yg = ggml_view_4d(ctx, tensor, ne0, ne1, step, ne3,
+                                                           tensor->nb[1], tensor->nb[2], tensor->nb[3],
+                                                           start * tensor->nb[2]);
+                    struct ggml_tensor * dg = ggml_view_4d(ctx, grad, ne0, ne1, step, ne3,
+                                                           grad->nb[1], grad->nb[2], grad->nb[3],
+                                                           start * grad->nb[2]);
+                    (void) xg;
+
+                    const int64_t ne = ne0 * ne1 * step;
+                    struct ggml_tensor * mean = ggml_mean(ctx,
+                            ggml_reshape_4d(ctx, ggml_cont(ctx, xg), ne, 1, 1, ne3));
+                    struct ggml_tensor * xc = ggml_sub(ctx, xg, mean);
+                    struct ggml_tensor * var = ggml_mean(ctx,
+                            ggml_reshape_4d(ctx, ggml_cont(ctx, ggml_sqr(ctx, xc)), ne, 1, 1, ne3));
+                    struct ggml_tensor * std = ggml_sqrt(ctx, ggml_scale_impl(ctx, var, 1.0f, eps, false));
+
+                    struct ggml_tensor * dy_mean = ggml_mean(ctx,
+                            ggml_reshape_4d(ctx, ggml_cont(ctx, dg), ne, 1, 1, ne3));
+                    struct ggml_tensor * dy_y = ggml_mean(ctx,
+                            ggml_reshape_4d(ctx, ggml_cont(ctx, ggml_mul(ctx, dg, yg)), ne, 1, 1, ne3));
+
+                    struct ggml_tensor * dx = ggml_sub(ctx, dg, dy_mean);
+                    dx = ggml_sub(ctx, dx, ggml_mul(ctx, yg, dy_y));
+                    dx = ggml_div(ctx, dx, std);
+
+                    ggml_acc_or_set(ctx, cgraph, isrc0, dx, nb1, nb2, nb3, start * nb2);
+                }
+            }
+        } break;
         case GGML_OP_MUL_MAT: {
             // https://cs231n.github.io/optimization-2/#staged
             // # forward pass
@@ -7227,6 +7372,51 @@ static void ggml_compute_backward(
                 ggml_add_or_set(ctx, cgraph, isrc0, rope_back);
             }
             GGML_ASSERT((!src2 || !src2_needs_grads) && "gradients for freq factors not implemented");
+        } break;
+        case GGML_OP_UPSCALE: {
+            if (src0_needs_grads) {
+                const int32_t mode = ggml_get_op_params_i32(tensor, 0);
+                const int32_t base_mode = mode & 0xFF;
+
+                if (base_mode == GGML_SCALE_MODE_BILINEAR) {
+                    struct ggml_tensor * g = ggml_is_contiguous(grad) ? grad : ggml_cont(ctx, grad);
+                    ggml_add_or_set(ctx, cgraph, isrc0, ggml_upscale_back(ctx, g, src0, mode));
+                } else {
+                    // Nearest-neighbor: every input element is repeated over an
+                    // s x s output block, so the gradient is the sum over that
+                    // block, expressed with SUM_ROWS after reshapes/permutes.
+                    GGML_ASSERT(base_mode == GGML_SCALE_MODE_NEAREST &&
+                                "upscale backward not implemented for this mode");
+
+                    const int64_t s0 = tensor->ne[0] / src0->ne[0];
+                    const int64_t s1 = tensor->ne[1] / src0->ne[1];
+                    const int64_t W = src0->ne[0], H = src0->ne[1];
+                    const int64_t C = src0->ne[2], N = src0->ne[3];
+
+                    struct ggml_tensor * g = ggml_cont(ctx, grad); // [W*s0, H*s1, C, N]
+                    struct ggml_tensor * r = ggml_reshape_4d(ctx, g, s0, W, H * s1, C * N);
+                    r = ggml_sum_rows(ctx, r);                     // [1, W, H*s1, C*N]
+                    r = ggml_permute(ctx, r, 2, 1, 0, 3);          // [H*s1, W, 1, C*N]
+                    r = ggml_reshape_4d(ctx, ggml_cont(ctx, r), s1, H, W, C * N);
+                    r = ggml_sum_rows(ctx, r);                     // [1, H, W, C*N]
+                    r = ggml_permute(ctx, r, 2, 1, 0, 3);          // [W, H, 1, C*N]
+                    r = ggml_reshape_4d(ctx, ggml_cont(ctx, r), W, H, C, N);
+                    ggml_add_or_set(ctx, cgraph, isrc0, r);
+                }
+            }
+        } break;
+        case GGML_OP_CONV_TRANSPOSE_1D: {
+            const int32_t s0 = ggml_get_op_params_i32(tensor, 0);
+            const int32_t p0 = ggml_get_op_params_i32(tensor, 1);
+            const int32_t d0 = ggml_get_op_params_i32(tensor, 2);
+            if (src0_needs_grads) {
+                ggml_add_or_set(ctx, cgraph, isrc0,
+                        ggml_conv_transpose_1d_back_kernel(ctx, src1, grad, src0, s0, p0, d0));
+            }
+            if (src1_needs_grads) {
+                ggml_add_or_set(ctx, cgraph, isrc1,
+                        ggml_conv_transpose_1d_back_input(ctx, src0, grad, src1, s0, p0, d0));
+            }
         } break;
         case GGML_OP_IM2COL: {
             if (src1_needs_grads) {

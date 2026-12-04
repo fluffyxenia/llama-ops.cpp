@@ -3647,6 +3647,9 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
     ggml_vk_create_pipeline(device, device->pipeline_timestep_embedding_f32, "timestep_embedding_f32", timestep_embedding_f32_len, timestep_embedding_f32_data, "main", 2, sizeof(vk_op_timestep_embedding_push_constants), {256, 1, 1}, {}, 1);
 
     ggml_vk_create_pipeline(device, device->pipeline_conv_transpose_1d_f32, "conv_transpose_1d_f32", conv_transpose_1d_f32_len, conv_transpose_1d_f32_data, "main", 3, sizeof(vk_op_conv_transpose_1d_push_constants), {1, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_conv_transpose_1d_back_input_f32, "conv_transpose_1d_back_input_f32", conv_transpose_1d_back_input_f32_len, conv_transpose_1d_back_input_f32_data, "main", 3, sizeof(vk_op_conv_transpose_1d_back_push_constants), {128, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_conv_transpose_1d_back_kernel_f32, "conv_transpose_1d_back_kernel_f32", conv_transpose_1d_back_kernel_f32_len, conv_transpose_1d_back_kernel_f32_data, "main", 3, sizeof(vk_op_conv_transpose_1d_back_push_constants), {128, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_upscale_back_f32, "upscale_back_f32", upscale_back_f32_len, upscale_back_f32_data, "main", 2, sizeof(vk_op_upscale_back_push_constants), {128, 1, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_col2im_1d_f32,  "col2im_1d_f32",  col2im_1d_f32_len,  col2im_1d_f32_data,  "main", 2, sizeof(vk_op_col2im_1d_push_constants), {256, 1, 1}, {}, 1, true);
     ggml_vk_create_pipeline(device, device->pipeline_col2im_1d_f16,  "col2im_1d_f16",  col2im_1d_f16_len,  col2im_1d_f16_data,  "main", 2, sizeof(vk_op_col2im_1d_push_constants), {256, 1, 1}, {}, 1, true);
     ggml_vk_create_pipeline(device, device->pipeline_col2im_1d_bf16, "col2im_1d_bf16", col2im_1d_bf16_len, col2im_1d_bf16_data, "main", 2, sizeof(vk_op_col2im_1d_push_constants), {256, 1, 1}, {}, 1, true);
@@ -8896,6 +8899,11 @@ static vk_pipeline ggml_vk_op_get_pipeline(ggml_backend_vk_context * ctx, const 
             }
         }
         return nullptr;
+    case GGML_OP_UPSCALE_BACK:
+        if (src0->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32) {
+            return ctx->device->pipeline_upscale_back_f32;
+        }
+        return nullptr;
     case GGML_OP_SCALE:
         if (src0->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32) {
             return ctx->device->pipeline_scale_f32;
@@ -9273,6 +9281,16 @@ static vk_pipeline ggml_vk_op_get_pipeline(ggml_backend_vk_context * ctx, const 
     case GGML_OP_CONV_TRANSPOSE_1D:
         if (src0->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32) {
             return ctx->device->pipeline_conv_transpose_1d_f32;
+        }
+        return nullptr;
+    case GGML_OP_CONV_TRANSPOSE_1D_BACK_INPUT:
+        if (src0->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32) {
+            return ctx->device->pipeline_conv_transpose_1d_back_input_f32;
+        }
+        return nullptr;
+    case GGML_OP_CONV_TRANSPOSE_1D_BACK_KERNEL:
+        if (src0->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32) {
+            return ctx->device->pipeline_conv_transpose_1d_back_kernel_f32;
         }
         return nullptr;
     case GGML_OP_COL2IM_1D:
@@ -9892,6 +9910,15 @@ static void ggml_vk_op_f32(ggml_backend_vk_context * ctx, vk_context& subctx, co
             const uint32_t n_s = dst->ne[2];
             elements = { nr, n_t, n_s };
         }
+        break;
+    case GGML_OP_CONV_TRANSPOSE_1D_BACK_INPUT:
+    case GGML_OP_CONV_TRANSPOSE_1D_BACK_KERNEL:
+        elements = { (uint32_t)ggml_nelements(dst), 1, 1 };
+        break;
+    case GGML_OP_UPSCALE_BACK:
+        // Chunked dispatch: each thread scans up to 2*scale output pixels,
+        // so a single large dispatch can exceed the i915 preemption timeout.
+        elements = { 1024, 1, 1 };
         break;
     default:
         elements = { (uint32_t)ggml_nelements(src0), 1, 1 };
@@ -10656,6 +10683,55 @@ void ggml_vk_upscale(ggml_backend_vk_context * ctx, vk_context& subctx, const gg
         (uint32_t)ne0, (uint32_t)ne1, (uint32_t)ne2, (uint32_t)ne3,
         sf0, sf1, sf2, sf3, pixel_offset
     });
+}
+
+static void ggml_vk_upscale_back(ggml_backend_vk_context * ctx, vk_context& subctx,
+        const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
+    // src0: gradient [OW, OH, OC, ON], src1: forward input [W, H, C, N], dst: d(input)
+    GGML_ASSERT(src0->type == GGML_TYPE_F32 && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32);
+    GGML_TENSOR_UNARY_OP_LOCALS
+
+    const int32_t mode = ggml_get_op_params_i32(dst, 0);
+
+    float sf0 = (float) src0->ne[0] / dst->ne[0];
+    float sf1 = (float) src0->ne[1] / dst->ne[1];
+    float sf2 = (float) src0->ne[2] / dst->ne[2];
+    float sf3 = (float) src0->ne[3] / dst->ne[3];
+    float pixel_offset = 0.5f;
+    if (mode & GGML_SCALE_FLAG_ALIGN_CORNERS) {
+        if (src0->ne[0] > 1 && dst->ne[0] > 1) sf0 = (float) (src0->ne[0] - 1) / (dst->ne[0] - 1);
+        if (src0->ne[1] > 1 && dst->ne[1] > 1) sf1 = (float) (src0->ne[1] - 1) / (dst->ne[1] - 1);
+        pixel_offset = 0.0f;
+    }
+
+    const uint32_t type_size = ggml_type_size(GGML_TYPE_F32);
+    vk_op_upscale_back_push_constants p{};
+    p.W  = static_cast<uint32_t>(dst->ne[0]);
+    p.H  = static_cast<uint32_t>(dst->ne[1]);
+    p.C  = static_cast<uint32_t>(dst->ne[2]);
+    p.N  = static_cast<uint32_t>(dst->ne[3]);
+    p.OW = static_cast<uint32_t>(src0->ne[0]);
+    p.OH = static_cast<uint32_t>(src0->ne[1]);
+    p.OC = static_cast<uint32_t>(src0->ne[2]);
+    p.ON = static_cast<uint32_t>(src0->ne[3]);
+    p.nb0  = static_cast<uint32_t>(dst->nb[0] / type_size);
+    p.nb1  = static_cast<uint32_t>(dst->nb[1] / type_size);
+    p.nb2  = static_cast<uint32_t>(dst->nb[2] / type_size);
+    p.nb3  = static_cast<uint32_t>(dst->nb[3] / type_size);
+    p.nb10 = static_cast<uint32_t>(nb00 / type_size);
+    p.nb11 = static_cast<uint32_t>(nb01 / type_size);
+    p.nb12 = static_cast<uint32_t>(nb02 / type_size);
+    p.nb13 = static_cast<uint32_t>(nb03 / type_size);
+    p.sf0 = sf0; p.sf1 = sf1; p.sf2 = sf2; p.sf3 = sf3;
+    p.pixel_offset = pixel_offset;
+
+    const uint32_t total = static_cast<uint32_t>(ggml_nelements(dst));
+    for (uint32_t off = 0; off < total; off += 1024) {
+        auto chunk = p;
+        chunk.tid_offset = off;
+        ggml_vk_op_f32(ctx, subctx, src0, nullptr, nullptr, nullptr, dst,
+                       GGML_OP_UPSCALE_BACK, std::move(chunk));
+    }
 }
 
 void ggml_vk_scale(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * src0, ggml_tensor * dst) {
@@ -12047,6 +12123,60 @@ void ggml_vk_conv_transpose_1d(ggml_backend_vk_context * ctx, vk_context& subctx
     ggml_vk_op_f32(ctx, subctx, src0, src1, nullptr, nullptr, dst, GGML_OP_CONV_TRANSPOSE_1D, std::move(p));
 }
 
+static void ggml_vk_conv_transpose_1d_back_input(ggml_backend_vk_context * ctx, vk_context& subctx,
+        const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * src2, ggml_tensor * dst) {
+    // src0: kernel [K, Cout, Cin], src1: grad [KL, Cout, N], src2: input [L, Cin, N]
+    GGML_ASSERT(src0->type == GGML_TYPE_F32 && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32);
+    GGML_TENSOR_BINARY_OP_LOCALS
+
+    vk_op_conv_transpose_1d_back_push_constants p{};
+    p.K    = static_cast<uint32_t>(ne00);
+    p.Cout = static_cast<uint32_t>(ne01);
+    p.Cin  = static_cast<uint32_t>(ne02);
+    p.KL   = static_cast<uint32_t>(ne10);
+    p.L    = static_cast<uint32_t>(src2->ne[0]);
+    p.N    = static_cast<uint32_t>(src2->ne[2]);
+    p.nb01 = static_cast<uint32_t>(nb01 / nb00);
+    p.nb02 = static_cast<uint32_t>(nb02 / nb00);
+    p.nb11 = static_cast<uint32_t>(nb11 / nb10);
+    p.nb12 = static_cast<uint32_t>(nb12 / nb10);
+    p.nb1  = static_cast<uint32_t>(nb1 / nb0);
+    p.nb2  = static_cast<uint32_t>(nb2 / nb0);
+    p.s0   = dst->op_params[0];
+    p.p0   = dst->op_params[1];
+    p.d0   = dst->op_params[2];
+
+    ggml_vk_op_f32(ctx, subctx, src0, src1, nullptr, nullptr, dst,
+                   GGML_OP_CONV_TRANSPOSE_1D_BACK_INPUT, std::move(p));
+}
+
+static void ggml_vk_conv_transpose_1d_back_kernel(ggml_backend_vk_context * ctx, vk_context& subctx,
+        const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * src2, ggml_tensor * dst) {
+    // src0: input [L, Cin, N], src1: grad [KL, Cout, N], src2: kernel [K, Cout, Cin]
+    GGML_ASSERT(src0->type == GGML_TYPE_F32 && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32);
+    GGML_TENSOR_BINARY_OP_LOCALS
+
+    vk_op_conv_transpose_1d_back_push_constants p{};
+    p.K    = static_cast<uint32_t>(src2->ne[0]);
+    p.Cout = static_cast<uint32_t>(src2->ne[1]);
+    p.Cin  = static_cast<uint32_t>(src2->ne[2]);
+    p.KL   = static_cast<uint32_t>(ne10);
+    p.L    = static_cast<uint32_t>(ne00);
+    p.N    = static_cast<uint32_t>(ne02);
+    p.nb01 = static_cast<uint32_t>(nb01 / nb00); // input c stride
+    p.nb02 = static_cast<uint32_t>(nb02 / nb00); // input n stride
+    p.nb11 = static_cast<uint32_t>(nb11 / nb10); // grad o stride
+    p.nb12 = static_cast<uint32_t>(nb12 / nb10); // grad n stride
+    p.nb1  = static_cast<uint32_t>(nb1 / nb0);   // dst o stride
+    p.nb2  = static_cast<uint32_t>(nb2 / nb0);   // dst c stride
+    p.s0   = dst->op_params[0];
+    p.p0   = dst->op_params[1];
+    p.d0   = dst->op_params[2];
+
+    ggml_vk_op_f32(ctx, subctx, src0, src1, nullptr, nullptr, dst,
+                   GGML_OP_CONV_TRANSPOSE_1D_BACK_KERNEL, std::move(p));
+}
+
 void ggml_vk_col2im_1d(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * src0, ggml_tensor * dst) {
     // src0: [K_OC, T_in] columns from matmul
     // dst:  [T_out, OC]
@@ -12633,6 +12763,10 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
         ggml_vk_upscale(ctx, compute_ctx, src0, node);
 
         break;
+    case GGML_OP_UPSCALE_BACK:
+        ggml_vk_upscale_back(ctx, compute_ctx, src0, src1, node);
+
+        break;
     case GGML_OP_ADD1:
         ggml_vk_add1(ctx, compute_ctx, src0, src1, node);
 
@@ -12893,6 +13027,14 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
         break;
     case GGML_OP_CONV_TRANSPOSE_1D:
         ggml_vk_conv_transpose_1d(ctx, compute_ctx, src0, src1, node);
+
+        break;
+    case GGML_OP_CONV_TRANSPOSE_1D_BACK_INPUT:
+        ggml_vk_conv_transpose_1d_back_input(ctx, compute_ctx, src0, src1, src2, node);
+
+        break;
+    case GGML_OP_CONV_TRANSPOSE_1D_BACK_KERNEL:
+        ggml_vk_conv_transpose_1d_back_kernel(ctx, compute_ctx, src0, src1, src2, node);
 
         break;
     case GGML_OP_POOL_1D:
@@ -15995,6 +16137,9 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
                 }
             }
             return op->src[0]->type == GGML_TYPE_F32;
+        case GGML_OP_UPSCALE_BACK:
+            return op->src[0]->type == GGML_TYPE_F32 && op->src[1]->type == GGML_TYPE_F32 &&
+                   op->type == GGML_TYPE_F32;
         case GGML_OP_ACC:
             return op->src[0]->type == GGML_TYPE_F32 && op->src[1]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32;
         case GGML_OP_SET:
@@ -16216,6 +16361,10 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
             return op->src[0]->type == GGML_TYPE_F32;
         case GGML_OP_CONV_TRANSPOSE_1D:
             return op->src[0]->type == GGML_TYPE_F32 && op->src[1]->type == GGML_TYPE_F32;
+        case GGML_OP_CONV_TRANSPOSE_1D_BACK_INPUT:
+        case GGML_OP_CONV_TRANSPOSE_1D_BACK_KERNEL:
+            return op->src[0]->type == GGML_TYPE_F32 && op->src[1]->type == GGML_TYPE_F32 &&
+                   op->type == GGML_TYPE_F32;
         case GGML_OP_COL2IM_1D:
             return (op->src[0]->type == GGML_TYPE_F32 ||
                     op->src[0]->type == GGML_TYPE_F16 ||

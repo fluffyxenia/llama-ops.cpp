@@ -606,6 +606,10 @@ extern "C" {
 
         GGML_OP_GLU,
 
+        GGML_OP_CONV_TRANSPOSE_1D_BACK_INPUT,
+        GGML_OP_CONV_TRANSPOSE_1D_BACK_KERNEL,
+        GGML_OP_UPSCALE_BACK,
+
         GGML_OP_COUNT,
     };
 
@@ -2160,6 +2164,28 @@ extern "C" {
             int                   p0,  // padding
             int                   d0); // dilation
 
+    // Gradient of conv_transpose_1d with respect to its input.
+    // a = kernel [K, Cout, Cin], b = gradient [KL, Cout, N], c = forward input (shape only).
+    GGML_API struct ggml_tensor * ggml_conv_transpose_1d_back_input(
+            struct ggml_context * ctx,
+            struct ggml_tensor  * a,
+            struct ggml_tensor  * b,
+            struct ggml_tensor  * c,
+            int                   s0,
+            int                   p0,
+            int                   d0);
+
+    // Gradient of conv_transpose_1d with respect to its kernel.
+    // a = forward input [L, Cin, N], b = gradient [KL, Cout, N], c = kernel (shape only).
+    GGML_API struct ggml_tensor * ggml_conv_transpose_1d_back_kernel(
+            struct ggml_context * ctx,
+            struct ggml_tensor  * a,
+            struct ggml_tensor  * b,
+            struct ggml_tensor  * c,
+            int                   s0,
+            int                   p0,
+            int                   d0);
+
     GGML_API struct ggml_tensor * ggml_conv_2d(
             struct ggml_context * ctx,
             struct ggml_tensor  * a,   // convolution kernel
@@ -2353,6 +2379,14 @@ extern "C" {
             struct ggml_tensor  * a,
             int                   scale_factor,
             enum ggml_scale_mode  mode);
+
+    // Gradient of ggml_upscale (bilinear modes). a = gradient [OW, OH, OC, ON],
+    // b = forward input [W, H, C, N]. Output has the shape of b.
+    GGML_API struct ggml_tensor * ggml_upscale_back(
+            struct ggml_context * ctx,
+            struct ggml_tensor  * a,
+            struct ggml_tensor  * b,
+            uint32_t              mode);
 
     // interpolate
     // interpolate scale to specified dimensions

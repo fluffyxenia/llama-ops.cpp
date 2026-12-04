@@ -1,0 +1,60 @@
+#version 450
+
+#include "types.glsl"
+
+// Gradient of conv_transpose_1d with respect to its kernel.
+// src0: input [L, Cin, N]
+// src1: grad  [KL, Cout, N]
+// dst:  dk    [K, Cout, Cin]
+
+layout (binding = 0) readonly buffer A {A_TYPE data_a[];};
+layout (binding = 1) readonly buffer B {B_TYPE data_b[];};
+layout (binding = 2) writeonly buffer D {D_TYPE data_d[];};
+
+layout (local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+layout (push_constant) uniform parameter {
+    uint32_t K;
+    uint32_t Cout;
+    uint32_t Cin;
+    uint32_t KL;
+    uint32_t L;
+    uint32_t N;
+    uint32_t nb01; // input: c stride
+    uint32_t nb02; // input: n stride
+    uint32_t nb11; // grad: o stride
+    uint32_t nb12; // grad: n stride
+    uint32_t nb1;  // dst: o stride
+    uint32_t nb2;  // dst: c stride
+    int32_t s0;
+    int32_t p0;
+    int32_t d0;
+} p;
+
+void main() {
+    const uint32_t tid = gl_GlobalInvocationID.x;
+    const uint32_t total = p.K * p.Cout * p.Cin;
+    if (tid >= total) {
+        return;
+    }
+
+    const uint32_t k = tid / (p.Cout * p.Cin);
+    const uint32_t r = tid % (p.Cout * p.Cin);
+    const uint32_t o = r / p.Cin;
+    const uint32_t c = r % p.Cin;
+
+    float sum = 0.0;
+    for (uint32_t n = 0; n < p.N; ++n) {
+        for (uint32_t t = 0; t < p.L; ++t) {
+            const int j = int(t)*p.s0 + int(k)*p.d0 - p.p0;
+            if (j < 0 || j >= int(p.KL)) {
+                continue;
+            }
+            const float g = data_b[uint32_t(j) + o*p.nb11 + n*p.nb12];
+            const float x = data_a[t + c*p.nb01 + n*p.nb02];
+            sum = fma(g, x, sum);
+        }
+    }
+
+    data_d[k + o*p.nb1 + c*p.nb2] = sum;
+}
