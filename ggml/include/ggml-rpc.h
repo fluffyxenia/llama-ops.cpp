@@ -8,10 +8,14 @@ extern "C" {
 
 #define RPC_PROTO_MAJOR_VERSION    8
 #define RPC_PROTO_MINOR_VERSION    0
-#define RPC_PROTO_PATCH_VERSION    1
+#define RPC_PROTO_PATCH_VERSION    2
 
 #ifdef  __cplusplus
-static_assert(GGML_OP_COUNT == 102, "GGML_OP_COUNT has changed - update RPC_PROTO_PATCH_VERSION");
+// 2026-12-03: bumped 102 -> 105 for GGML_OP_CONV_TRANSPOSE_1D_BACK_INPUT,
+// GGML_OP_CONV_TRANSPOSE_1D_BACK_KERNEL, GGML_OP_UPSCALE_BACK (Hy4's voice-training
+// backward ops, ported from sc4). These change the serialized op enum an RPC client
+// and server must agree on, hence the patch bump - see this header's own static_assert.
+static_assert(GGML_OP_COUNT == 105, "GGML_OP_COUNT has changed - update RPC_PROTO_PATCH_VERSION");
 #endif
 
 #define GGML_RPC_MAX_SERVERS       16
