@@ -12403,6 +12403,44 @@ static void ggml_compute_forward_opt_step_adamw_f32(
     }
 }
 
+static void ggml_compute_forward_opt_step_adamw_f16x(
+        const ggml_compute_params * params,
+        ggml_tensor * dst) {
+    const ggml_tensor * src0 = dst->src[0];
+    GGML_ASSERT(src0->type == GGML_TYPE_F16);
+    GGML_ASSERT(dst->type == GGML_TYPE_F16);
+
+    const int ith = params->ith;
+    const int nth = params->nth;
+    const int64_t n = ggml_nelements(src0);
+
+    const float * adamw_params_ptr = ggml_get_data_f32(dst->src[4]);
+    const float alpha  = adamw_params_ptr[0];
+    const float beta1  = adamw_params_ptr[1];
+    const float beta2  = adamw_params_ptr[2];
+    const float eps    = adamw_params_ptr[3];
+    const float wd     = adamw_params_ptr[4];
+    const float beta1h = adamw_params_ptr[5];
+    const float beta2h = adamw_params_ptr[6];
+    const float keep   = 1.0f - alpha*wd;
+
+    for (int64_t i = ith; i < n; i += nth) {
+        const float xi = ggml_fp16_to_fp32(((const ggml_fp16_t *) src0->data)[i]);
+        const float gi = ((const float *) dst->src[1]->data)[i];
+        float m = ((float *) dst->src[2]->data)[i];
+        float v = ((float *) dst->src[3]->data)[i];
+
+        m = m*beta1 + gi*(1.0f - beta1);
+        v = v*beta2 + gi*gi*(1.0f - beta2);
+        ((float *) dst->src[2]->data)[i] = m;
+        ((float *) dst->src[3]->data)[i] = v;
+
+        const float mh = m*beta1h;
+        const float vh = sqrtf(v*beta2h) + eps;
+        ((ggml_fp16_t *) dst->data)[i] = ggml_fp32_to_fp16(xi*keep - alpha*mh/vh);
+    }
+}
+
 void ggml_compute_forward_opt_step_adamw(
         const ggml_compute_params * params,
         ggml_tensor * dst) {
@@ -12413,6 +12451,10 @@ void ggml_compute_forward_opt_step_adamw(
         case GGML_TYPE_F32:
             {
                 ggml_compute_forward_opt_step_adamw_f32(params, dst);
+            } break;
+        case GGML_TYPE_F16:
+            {
+                ggml_compute_forward_opt_step_adamw_f16x(params, dst);
             } break;
         default:
             {
