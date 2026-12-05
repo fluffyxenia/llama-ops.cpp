@@ -7164,10 +7164,14 @@ static void ggml_compute_backward(
             if (src0_needs_grads) {
                 GGML_ASSERT(grad->ne[2] == src1->ne[2]);
                 GGML_ASSERT(grad->ne[3] == src1->ne[3]);
+                // out_prod(src1, grad)[n,m] == mul_mat(src1^T, grad^T)[n,m].
+                // Route through mul_mat: its tiled shader is far faster than
+                // the per-output-element out_prod shader on Vulkan.
                 struct ggml_tensor * tmp =
-                    ggml_out_prod(ctx, // [n,m,qq,rr]
-                        src1,          // [n,p,qq,rr]
-                        grad);         // [m,p,qq,rr]
+                    ggml_mul_mat(ctx,                    // [n,m,qq,rr]
+                        ggml_cont(ctx, ggml_transpose(ctx, src1)), // [p,n,qq,rr]
+                        ggml_cont(ctx, ggml_transpose(ctx, grad))); // [p,m,qq,rr]
+                ggml_prec_set_acc(tmp, GGML_PREC_F32); // keep gradients exact
                 if (!ggml_are_same_shape(tmp, src0)) {
                     GGML_ASSERT(tmp->ne[0] == src0->ne[0]);
                     GGML_ASSERT(tmp->ne[1] == src0->ne[1]);
@@ -7183,19 +7187,11 @@ static void ggml_compute_backward(
                 ggml_add_or_set(ctx, cgraph, isrc0, tmp);
             }
             if (src1_needs_grads) {
-                ggml_add_or_set(ctx, cgraph, isrc1,
-                        // ggml_mul_mat(ctx,                   // [n,p,qq,rr]
-                        //     ggml_cont(ctx,                  // [m,n,q1,r1]
-                        //         ggml_transpose(ctx, src0)), // [m,n,q1,r1]
-                        //     grad),                          // [m,p,qq,rr]
-
-                        // when src0 is bigger than tensor->grad (this is mostly the case in llama),
-                        // avoid transpose of src0, rather transpose smaller tensor->grad
-                        // and then use ggml_out_prod
-                        ggml_out_prod(ctx,      // [n,p,qq,rr]
-                            src0,               // [n,m,q1,r1]
-                            ggml_transpose(ctx, // [p,m,qq,rr]
-                                grad)));        // [m,p,qq,rr]
+                struct ggml_tensor * dsrc1_tmp = ggml_mul_mat(ctx,        // [n,p,qq,rr]
+                        ggml_cont(ctx, ggml_transpose(ctx, src0)),         // [m,n,q1,r1]
+                        grad);                                             // [m,p,qq,rr]
+                ggml_prec_set_acc(dsrc1_tmp, GGML_PREC_F32); // keep gradients exact
+                ggml_add_or_set(ctx, cgraph, isrc1, dsrc1_tmp);
             }
         } break;
         case GGML_OP_SCALE: {
