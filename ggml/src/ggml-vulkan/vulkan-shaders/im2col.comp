@@ -125,6 +125,41 @@ void im2col(const uint ow, const uint z_idx) {
     } while (wg_x * 512 < p.CHW);
 }
 
+#if defined(FLAT_IM2COL)
+void main() {
+    const uint total = p.OW * p.OH_batch * p.CHW;
+    const uint stride = gl_NumWorkGroups.x * gl_NumWorkGroups.y * 256;
+    uint idx = gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256 + gl_GlobalInvocationID.x;
+    const uint KHKW = p.KH * p.KW;
+    while (idx < total) {
+        const uint row = idx / p.CHW;
+        const uint chw = idx - row * p.CHW;
+        const uint z = row / p.OW;
+        const uint ow = row - z * p.OW;
+        const uint batch_idx = z / p.OH;
+        const uint oh = z - batch_idx * p.OH;
+
+        const uint ic = chw / KHKW;
+        const uint rem = chw - ic * KHKW;
+        const uint ky = rem / p.KW;
+        const uint kx = rem - ky * p.KW;
+
+        const int iiw = int(ow * p.s0) - p.p0 + int(kx * p.d0);
+        const int iih = int(oh * p.s1) - p.p1 + int(ky * p.d1);
+
+        A_TYPE val = A_TYPE(0);
+        if (uint(iih) < p.IH && uint(iiw) < p.IW) {
+            val = data_a[batch_idx * p.batch_offset + ic * p.offset_delta + uint(iih) * p.IW + uint(iiw)];
+        }
+#if BDA
+        D_ptr(p.dst_addr + D_SIZE * BDA_OFFSET_T(idx)).d = D_TYPE(val);
+#else
+        data_d[idx] = D_TYPE(val);
+#endif
+        idx += stride;
+    }
+}
+#else
 void main() {
     uint ow = gl_GlobalInvocationID.y;
     while (ow < p.OW) {
@@ -136,3 +171,4 @@ void main() {
         ow += gl_NumWorkGroups.y;
     }
 }
+#endif

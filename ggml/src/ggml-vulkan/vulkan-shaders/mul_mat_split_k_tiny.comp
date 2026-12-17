@@ -1,0 +1,113 @@
+#version 450
+
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_control_flow_attributes : require
+
+layout(push_constant) uniform parameter {
+    uint m;
+    uint n;
+    uint k;
+    uint stride_a;
+    uint stride_b;
+    uint split_k;
+    uint k_split;
+} p;
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout (binding = 0) readonly buffer A { A_TYPE data_a[]; };
+layout (binding = 0) readonly buffer A4 { A_TYPE_V4 data_a4[]; };
+layout (binding = 1) readonly buffer B { float data_b[]; };
+layout (binding = 1) readonly buffer B4 { vec4 data_b4[]; };
+layout (binding = 2) writeonly buffer D { float data_d[]; };
+
+shared float smem[256];
+
+void main() {
+    const uint tid = gl_LocalInvocationID.x;
+    const uint r0 = gl_WorkGroupID.x * 4;
+    const uint split_id = gl_WorkGroupID.y;
+
+    const uint k_start = split_id * p.k_split;
+    const uint k_end = min(k_start + p.k_split, p.k);
+
+    float acc[4][8];
+    [[unroll]] for (uint r = 0; r < 4; ++r) {
+        [[unroll]] for (uint c = 0; c < 8; ++c) {
+            acc[r][c] = 0.0f;
+        }
+    }
+
+    const uint rows = min(4u, p.m - r0);
+    const bool vec4_ok = ((p.k & 3u) == 0u) && ((p.stride_a & 3u) == 0u) && ((p.stride_b & 3u) == 0u);
+
+    if (vec4_ok) {
+        const uint k_start4 = k_start >> 2;
+        const uint k_end4 = k_end >> 2;
+        const uint sa4 = p.stride_a >> 2;
+        const uint sb4 = p.stride_b >> 2;
+        for (uint kk = k_start4 + tid; kk < k_end4; kk += 256u) {
+            vec4 b0 = data_b4[0 * sb4 + kk];
+            vec4 b1 = p.n > 1 ? data_b4[1 * sb4 + kk] : vec4(0.0f);
+            vec4 b2 = p.n > 2 ? data_b4[2 * sb4 + kk] : vec4(0.0f);
+            vec4 b3 = p.n > 3 ? data_b4[3 * sb4 + kk] : vec4(0.0f);
+            vec4 b4 = p.n > 4 ? data_b4[4 * sb4 + kk] : vec4(0.0f);
+            vec4 b5 = p.n > 5 ? data_b4[5 * sb4 + kk] : vec4(0.0f);
+            vec4 b6 = p.n > 6 ? data_b4[6 * sb4 + kk] : vec4(0.0f);
+            vec4 b7 = p.n > 7 ? data_b4[7 * sb4 + kk] : vec4(0.0f);
+
+            for (uint r = 0; r < rows; ++r) {
+                vec4 av = vec4(data_a4[(r0 + r) * sa4 + kk]);
+                acc[r][0] += dot(av, b0);
+                if (p.n > 1) acc[r][1] += dot(av, b1);
+                if (p.n > 2) acc[r][2] += dot(av, b2);
+                if (p.n > 3) acc[r][3] += dot(av, b3);
+                if (p.n > 4) acc[r][4] += dot(av, b4);
+                if (p.n > 5) acc[r][5] += dot(av, b5);
+                if (p.n > 6) acc[r][6] += dot(av, b6);
+                if (p.n > 7) acc[r][7] += dot(av, b7);
+            }
+        }
+    } else {
+        for (uint kk = k_start + tid; kk < k_end; kk += 256u) {
+            float b0 = data_b[0 * p.stride_b + kk];
+            float b1 = p.n > 1 ? data_b[1 * p.stride_b + kk] : 0.0f;
+            float b2 = p.n > 2 ? data_b[2 * p.stride_b + kk] : 0.0f;
+            float b3 = p.n > 3 ? data_b[3 * p.stride_b + kk] : 0.0f;
+            float b4 = p.n > 4 ? data_b[4 * p.stride_b + kk] : 0.0f;
+            float b5 = p.n > 5 ? data_b[5 * p.stride_b + kk] : 0.0f;
+            float b6 = p.n > 6 ? data_b[6 * p.stride_b + kk] : 0.0f;
+            float b7 = p.n > 7 ? data_b[7 * p.stride_b + kk] : 0.0f;
+
+            for (uint r = 0; r < rows; ++r) {
+                float av = float(data_a[(r0 + r) * p.stride_a + kk]);
+                acc[r][0] += av * b0;
+                if (p.n > 1) acc[r][1] += av * b1;
+                if (p.n > 2) acc[r][2] += av * b2;
+                if (p.n > 3) acc[r][3] += av * b3;
+                if (p.n > 4) acc[r][4] += av * b4;
+                if (p.n > 5) acc[r][5] += av * b5;
+                if (p.n > 6) acc[r][6] += av * b6;
+                if (p.n > 7) acc[r][7] += av * b7;
+            }
+        }
+    }
+
+    const uint base_out = split_id * (p.m * p.n);
+    for (uint r = 0; r < rows; ++r) {
+        for (uint c = 0; c < p.n; ++c) {
+            smem[tid] = acc[r][c];
+            barrier();
+            for (uint s = 128u; s > 0u; s >>= 1u) {
+                if (tid < s) {
+                    smem[tid] += smem[tid + s];
+                }
+                barrier();
+            }
+            if (tid == 0u) {
+                data_d[base_out + c * p.m + (r0 + r)] = smem[0];
+            }
+            barrier();
+        }
+    }
+}

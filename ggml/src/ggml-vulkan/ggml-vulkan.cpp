@@ -3181,6 +3181,8 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
     ggml_vk_create_pipeline(device, device->pipeline_get_rows_back_f32, "get_rows_back_f32", get_rows_back_f32_len, get_rows_back_f32_data, "main", 3, sizeof(vk_op_binary_push_constants), {256, 1, 1}, {}, 1, true);
 
     ggml_vk_create_pipeline(device, device->pipeline_matmul_split_k_reduce, "split_k_reduce", split_k_reduce_len, split_k_reduce_data, "main", 2, 2 * sizeof(uint32_t), {256 * 4, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_matmul_split_k_tiny_f16_f32, "mul_mat_split_k_tiny_f16_f32", mul_mat_split_k_tiny_f16_f32_len, mul_mat_split_k_tiny_f16_f32_data, "main", 3, 7 * sizeof(uint32_t), {1, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_matmul_split_k_tiny_f32_f32, "mul_mat_split_k_tiny_f32_f32", mul_mat_split_k_tiny_f32_f32_len, mul_mat_split_k_tiny_f32_f32_data, "main", 3, 7 * sizeof(uint32_t), {1, 1, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_flash_attn_split_k_reduce, "fa_split_k_reduce", fa_split_k_reduce_len, fa_split_k_reduce_data, "main", 3, sizeof(vk_op_flash_attn_split_k_reduce_push_constants), {1, device->subgroup_size, 1}, {device->subgroup_size}, 1, true);
 
 #if defined(VK_KHR_cooperative_matrix) && defined(GGML_VULKAN_COOPMAT_GLSLC_SUPPORT)
@@ -3297,6 +3299,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
     ggml_vk_create_pipeline(device, device->pipeline_l2_norm_f32, "l2_norm_f32", l2_norm_f32_len, l2_norm_f32_data, "main", 2, sizeof(vk_op_unary_push_constants), {1, 1, 1}, {}, 1);
 
     ggml_vk_create_pipeline(device, device->pipeline_cpy_32, "cpy_32", cpy_32_len, cpy_32_data, "main", 2, sizeof(vk_op_unary_push_constants), {512, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_cpy_128, "cpy_128", cpy_128_len, cpy_128_data, "main", 2, sizeof(vk_op_unary_push_constants), {512, 1, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_cpy_f32_f16, "cpy_f32_f16", cpy_f32_f16_len, cpy_f32_f16_data, "main", 2, sizeof(vk_op_unary_push_constants), {512, 1, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_cpy_16, "cpy_16", cpy_16_len, cpy_16_data, "main", 2, sizeof(vk_op_unary_push_constants), {512, 1, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_cpy_f16_f32, "cpy_f16_f32", cpy_f16_f32_len, cpy_f16_f32_data, "main", 2, sizeof(vk_op_unary_push_constants), {512, 1, 1}, {}, 1);
@@ -3649,6 +3652,8 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
     ggml_vk_create_pipeline(device, device->pipeline_im2col_f32, "im2col_f32", im2col_f32 ## bda ## _len, im2col_f32 ## bda ## _data, "main", 2, sizeof(vk_op_im2col_push_constants), {512, 1, 1}, { device->subgroup_size }, 1, true);   \
     ggml_vk_create_pipeline(device, device->pipeline_im2col_3d_f32, "im2col_3d_f32", im2col_3d_f32 ## bda ## _len, im2col_3d_f32 ## bda ## _data, "main", 2, sizeof(vk_op_im2col_3d_push_constants), {512, 1, 1}, { 512 }, 1, true);      \
     ggml_vk_create_pipeline(device, device->pipeline_im2col_f32_f16, "im2col_f32_f16", im2col_f32_f16 ## bda ## _len, im2col_f32_f16 ## bda ## _data, "main", 2, sizeof(vk_op_im2col_push_constants), {512, 1, 1}, { device->subgroup_size }, 1, true);   \
+    ggml_vk_create_pipeline(device, device->pipeline_im2col_flat_f32, "im2col_flat_f32", im2col_flat_f32 ## bda ## _len, im2col_flat_f32 ## bda ## _data, "main", 2, sizeof(vk_op_im2col_push_constants), {256, 1, 1}, { 256 }, 1, true); \
+    ggml_vk_create_pipeline(device, device->pipeline_im2col_flat_f32_f16, "im2col_flat_f32_f16", im2col_flat_f32_f16 ## bda ## _len, im2col_flat_f32_f16 ## bda ## _data, "main", 2, sizeof(vk_op_im2col_push_constants), {256, 1, 1}, { 256 }, 1, true); \
     ggml_vk_create_pipeline(device, device->pipeline_im2col_3d_f32_f16, "im2col_3d_f32_f16", im2col_3d_f32_f16 ## bda ## _len, im2col_3d_f32_f16 ## bda ## _data, "main", 2, sizeof(vk_op_im2col_3d_push_constants), {512, 1, 1}, { 512 }, 1, true);
     if (device->shader_int64 && device->buffer_device_address) {
         IM2COL(_bda)
@@ -5953,7 +5958,7 @@ static uint32_t ggml_vk_guess_split_k(ggml_backend_vk_context * ctx, uint32_t m,
     // m=64, k=4096 run with only a couple of workgroups. The flash-attention
     // path already uses a placeholder core count for exactly this case.
     const uint32_t core_count = ctx->device->shader_core_count ? ctx->device->shader_core_count : 16;
-    if (n >= pipeline->wg_denoms[1]) {
+    {
         // If k is 'large' and the SMs will fill less than halfway, use split_k.
         uint32_t m_tiles = CEIL_DIV(m, pipeline->wg_denoms[0]);
         uint32_t n_tiles = CEIL_DIV(n, pipeline->wg_denoms[1]);
@@ -5964,8 +5969,9 @@ static uint32_t ggml_vk_guess_split_k(ggml_backend_vk_context * ctx, uint32_t m,
             } else if (m_tiles * n_tiles <= core_count * 2 / 3) {
                 split_k = 3;
             }
-            // Cap the split at 8x. Unless k is huge this is a lot of overhead.
-            split_k = std::min(split_k, 8u);
+            // Cap the split at 8x (or 16x for very large k with few output tiles).
+            const uint32_t max_split_k = (k >= 65536 && m_tiles * n_tiles <= 4) ? 16u : 8u;
+            split_k = std::min(split_k, max_split_k);
 
             // ggml_vk_matmul will align the splits to be a multiple of 256.
             // If this rounded up size would cause the last split to be empty,
@@ -6282,6 +6288,19 @@ vk_pipeline ggml_vk_get_cpy_pipeline(ggml_backend_vk_context * ctx, const ggml_t
         // this path is also used for bf16->bf16 for example, where the
         // type size must be exactly 2 or 4.
         GGML_ASSERT(ggml_is_quantized(to) || ggml_type_size(src->type) == 2 || ggml_type_size(src->type) == 4);
+        if (!contig && dst != nullptr && !ggml_is_quantized(to) &&
+            (ggml_type_size(to) == 4 || ggml_type_size(to) == 2)) {
+            const size_t ts = ggml_type_size(to);
+            if (src->nb[0] == ts && dst->nb[0] == ts &&
+                (src->ne[0] * ts) % 16 == 0 && (dst->ne[0] * ts) % 16 == 0 &&
+                (src->nb[1] % 16) == 0 && (src->nb[2] % 16) == 0 && (src->nb[3] % 16) == 0 &&
+                (dst->nb[1] % 16) == 0 && (dst->nb[2] % 16) == 0 && (dst->nb[3] % 16) == 0 &&
+                get_misalign_bytes(ctx, src) == 0 && get_misalign_bytes(ctx, dst) == 0 &&
+                (ggml_vk_tensor_buffer_offset(ctx, src) % 16) == 0 &&
+                (ggml_vk_tensor_buffer_offset(ctx, dst) % 16) == 0) {
+                return ctx->device->pipeline_cpy_128;
+            }
+        }
         if ((ggml_type_size(src->type) % 4) == 0) {
             if (contig) {
                 return ctx->device->pipeline_contig_cpy_32;
@@ -7431,7 +7450,44 @@ void ggml_vk_mul_mat(ggml_backend_vk_context * ctx, vk_context& subctx, const st
         ggml_vk_mul_mat_vec_q_f16(ctx, subctx, cgraph, node_idx, true);
     // mul_mat_vec supports batching ne12*ne13 when ne11==1, or treating ne11 as the batch size (up to four)
     // when ne12 and ne13 are one.
-    } else if ((dst->ne[1] == 1 || (dst->ne[1] <= mul_mat_vec_max_cols && src1->ne[2] * src1->ne[3] == 1)) &&
+    } else if (ctx->num_additional_fused_ops == 0 &&
+               (src0->type == GGML_TYPE_F16 || src0->type == GGML_TYPE_F32) &&
+               src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32 &&
+               src0->ne[2] == 1 && src0->ne[3] == 1 && src1->ne[2] == 1 && src1->ne[3] == 1 &&
+               dst->ne[0] <= 16 && dst->ne[1] <= 8 && src0->ne[0] >= 16384 &&
+               ggml_vk_dim01_contiguous(src0) && ggml_vk_dim01_contiguous(src1) && ggml_is_contiguous(dst) &&
+               get_misalign_bytes(ctx, src0) == 0 && get_misalign_bytes(ctx, src1) == 0 && get_misalign_bytes(ctx, dst) == 0) {
+        const uint32_t m = (uint32_t)dst->ne[0];
+        const uint32_t n = (uint32_t)dst->ne[1];
+        const uint32_t k = (uint32_t)src0->ne[0];
+        const uint32_t split_k = 64;
+        const uint32_t k_split = ROUNDUP_POW2(CEIL_DIV(k, split_k), 4);
+        const uint64_t split_k_size = (uint64_t)split_k * m * n * sizeof(float);
+        if (ctx->prealloc_size_split_k < split_k_size) {
+            ctx->prealloc_size_split_k = split_k_size;
+            ggml_vk_preallocate_buffers(ctx, subctx);
+        }
+        vk_subbuffer a_buf = ggml_vk_tensor_subbuffer(ctx, src0);
+        vk_subbuffer b_buf = ggml_vk_tensor_subbuffer(ctx, src1);
+        vk_subbuffer d_buf = ggml_vk_tensor_subbuffer(ctx, dst);
+        vk_subbuffer split_k_buf = { ctx->prealloc_split_k, 0, split_k_size };
+        if (ctx->prealloc_split_k_need_sync) {
+            ggml_vk_sync_buffers(ctx, subctx);
+            ctx->prealloc_split_k_need_sync = false;
+        }
+        vk_pipeline tiny_pipe = src0->type == GGML_TYPE_F16 ? ctx->device->pipeline_matmul_split_k_tiny_f16_f32 : ctx->device->pipeline_matmul_split_k_tiny_f32_f32;
+        ggml_pipeline_request_descriptor_sets(ctx, tiny_pipe, 1);
+        ggml_pipeline_request_descriptor_sets(ctx, ctx->device->pipeline_matmul_split_k_reduce, 1);
+        const uint32_t stride_a = (uint32_t)(src0->nb[1] / ggml_type_size(src0->type));
+        const uint32_t stride_b = (uint32_t)(src1->nb[1] / ggml_type_size(src1->type));
+        const std::array<uint32_t, 7> pc1 = { m, n, k, stride_a, stride_b, split_k, k_split };
+        ggml_vk_dispatch_pipeline(ctx, subctx, tiny_pipe, { a_buf, b_buf, split_k_buf }, pc1, { CEIL_DIV(m, 4u), split_k, 1 });
+        ggml_vk_sync_buffers(ctx, subctx);
+        const std::array<uint32_t, 2> pc2 = { m * n, split_k };
+        ggml_vk_dispatch_pipeline(ctx, subctx, ctx->device->pipeline_matmul_split_k_reduce, { split_k_buf, d_buf }, pc2, { m * n, 1, 1 });
+        ctx->prealloc_split_k_need_sync = true;
+    } else if ((dst->ne[1] == 1 || (dst->ne[1] <= mul_mat_vec_max_cols && src1->ne[2] * src1->ne[3] == 1 &&
+                    !(dst->ne[1] > 1 && src0->ne[0] < 32 && dst->ne[0] >= 1024))) &&
                (src0->type == GGML_TYPE_F32 || src0->type == GGML_TYPE_F16 || src0->type == GGML_TYPE_BF16 || ggml_is_quantized(src0->type))) {
         ggml_vk_mul_mat_vec_q_f16(ctx, subctx, cgraph, node_idx);
     } else {
@@ -9298,11 +9354,18 @@ static vk_pipeline ggml_vk_op_get_pipeline(ggml_backend_vk_context * ctx, const 
         }
         return nullptr;
     case GGML_OP_IM2COL:
-        if (src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32) {
-            return ctx->device->pipeline_im2col_f32;
-        }
-        if (src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F16) {
-            return ctx->device->pipeline_im2col_f32_f16;
+        {
+            const bool is_2D = dst->op_params[6] == 1;
+            const uint32_t IC = src1->ne[is_2D ? 2 : 1];
+            const uint32_t KH = is_2D ? src0->ne[1] : 1;
+            const uint32_t KW =         src0->ne[0];
+            const bool use_flat = (IC * KH * KW) < 256 && ggml_is_contiguous(dst);
+            if (src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32) {
+                return use_flat ? ctx->device->pipeline_im2col_flat_f32 : ctx->device->pipeline_im2col_f32;
+            }
+            if (src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F16) {
+                return use_flat ? ctx->device->pipeline_im2col_flat_f32_f16 : ctx->device->pipeline_im2col_f32_f16;
+            }
         }
         return nullptr;
     case GGML_OP_IM2COL_BACK:
@@ -9751,14 +9814,20 @@ static void ggml_vk_op_f32(ggml_backend_vk_context * ctx, vk_context& subctx, co
             const uint32_t batch = src1->ne[is_2D ? 3 : 2];
 
             const uint32_t CHW = IC * KH * KW;
-            // Cap X workgroups to limit concurrent IC channel reads.
-            // The shader loops over X to cover the full CHW dimension.
-            // AMD prefers a lower limit
-            const uint32_t min_cap = ctx->device->vendor_id == VK_VENDOR_ID_AMD ? 512u : 4096u;
-            const uint32_t x_elements = std::min(CHW, std::max(min_cap, OW * KH * KW));
-            elements = { x_elements, OW, OH * batch };
-            elements[1] = std::min(elements[1], ctx->device->properties.limits.maxComputeWorkGroupCount[1]);
-            elements[2] = std::min(elements[2], ctx->device->properties.limits.maxComputeWorkGroupCount[2]);
+            if (CHW < 256 && ggml_is_contiguous(dst)) {
+                const uint64_t total = (uint64_t)ggml_nelements(dst);
+                const uint64_t max_x_elems = (uint64_t)ctx->device->properties.limits.maxComputeWorkGroupCount[0] * 256;
+                elements = { (uint32_t)std::min(total, max_x_elems), (uint32_t)CEIL_DIV(total, max_x_elems), 1 };
+            } else {
+                // Cap X workgroups to limit concurrent IC channel reads.
+                // The shader loops over X to cover the full CHW dimension.
+                // AMD prefers a lower limit
+                const uint32_t min_cap = ctx->device->vendor_id == VK_VENDOR_ID_AMD ? 512u : 4096u;
+                const uint32_t x_elements = std::min(CHW, std::max(min_cap, OW * KH * KW));
+                elements = { x_elements, OW, OH * batch };
+                elements[1] = std::min(elements[1], ctx->device->properties.limits.maxComputeWorkGroupCount[1]);
+                elements[2] = std::min(elements[2], ctx->device->properties.limits.maxComputeWorkGroupCount[2]);
+            }
         } break;
     case GGML_OP_IM2COL_BACK:
     case GGML_OP_POOL_2D_BACK:
@@ -9896,6 +9965,9 @@ static void ggml_vk_op_f32(ggml_backend_vk_context * ctx, vk_context& subctx, co
             // So divide by block size here before splitting into 512x512 groups.
             if (op == GGML_OP_CPY && !ggml_is_quantized(src0->type) && ggml_is_quantized(dst->type)) {
                 ne = CEIL_DIV(ne, ggml_blck_size(dst->type));
+            }
+            if (op == GGML_OP_CPY && pipeline == ctx->device->pipeline_cpy_128) {
+                ne /= (16 / ggml_type_size(src0->type));
             }
             if (ne > 262144) {
                 elements = { 512, 512, CEIL_DIV(ne, 262144) };
@@ -10950,6 +11022,12 @@ void ggml_vk_cpy(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_t
     }
 
     vk_op_unary_push_constants p = vk_op_unary_push_constants_init(src0, dst, ne);
+    if (ggml_vk_get_cpy_pipeline(ctx, src0, dst, dst->type) == ctx->device->pipeline_cpy_128) {
+        const uint32_t div = 16 / (uint32_t)ggml_type_size(src0->type);
+        p.ne /= div;
+        p.ne00 /= div; p.nb00 = 1; p.nb01 /= div; p.nb02 /= div; p.nb03 /= div;
+        p.ne10 /= div; p.nb10 = 1; p.nb11 /= div; p.nb12 /= div; p.nb13 /= div;
+    }
     ggml_vk_op_f32(ctx, subctx, src0, nullptr, nullptr, nullptr, dst, GGML_OP_CPY, std::move(p));
 }
 
