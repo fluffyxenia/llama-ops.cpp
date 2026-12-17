@@ -203,6 +203,16 @@ struct llama_context {
     //
 
     void opt_init(struct llama_model * model, struct llama_opt_params lopt_params);
+    void opt_grpo_init(struct llama_model * model, struct llama_opt_params lopt_params, int32_t opt_period);
+    void opt_grpo_step(
+            const llama_token  * tokens,
+            const llama_pos    * pos,
+            const llama_seq_id * seq_ids,
+            const int32_t      * targets,
+            const float        * ref_tok_logp,
+            const float        * adv_weight,
+            const float        * kl_weight,
+            ggml_opt_result_t    result);
 
     // TODO: more flexible combinations of logical/physical batch size and context size
     void opt_epoch(

@@ -3873,6 +3873,169 @@ void llama_context::opt_init(struct llama_model * model, struct llama_opt_params
     }
 }
 
+void llama_context::opt_grpo_init(struct llama_model * model, struct llama_opt_params lopt_params, int32_t opt_period) {
+    GGML_ASSERT(!opt_ctx);
+    model->hparams.n_ctx_train = lopt_params.n_ctx_train > 0 ? lopt_params.n_ctx_train : n_ctx();
+    const uint32_t n_batch     = std::min(this->n_batch(),  model->hparams.n_ctx_train);
+    const uint32_t n_ubatch    = std::min(this->n_ubatch(), n_batch);
+    GGML_ASSERT(n_ubatch == cparams.n_ctx);
+
+    if (cparams.flash_attn) {
+        LLAMA_LOG_INFO("%s: disabling flash attention, FLASH_ATTN_EXT has no backward pass\n", __func__);
+        cparams.flash_attn = false;
+    }
+
+    cparams.training = true;
+    sched_need_reserve = true;
+    sched_reserve();
+
+    ggml_opt_params opt_params = ggml_opt_default_params(sched.get(), GGML_OPT_LOSS_TYPE_SUM);
+    opt_params.opt_period      = std::max(1, opt_period);
+    opt_params.get_opt_pars    = lopt_params.get_opt_pars;
+    opt_params.get_opt_pars_ud = lopt_params.get_opt_pars_ud;
+    opt_params.optimizer       = lopt_params.optimizer_type;
+    opt_ctx = ggml_opt_init(opt_params);
+
+    llama_opt_param_filter param_filter = lopt_params.param_filter;
+    void * param_filter_ud              = lopt_params.param_filter_ud;
+
+    llama_set_param(model->type_embd,       param_filter, param_filter_ud);
+    llama_set_param(model->pos_embd,        param_filter, param_filter_ud);
+    llama_set_param(model->tok_norm,        param_filter, param_filter_ud);
+    llama_set_param(model->tok_norm_b,      param_filter, param_filter_ud);
+    llama_set_param(model->output_norm,     param_filter, param_filter_ud);
+    llama_set_param(model->output_norm_b,   param_filter, param_filter_ud);
+    llama_set_param(model->output,          param_filter, param_filter_ud);
+    llama_set_param(model->output_b,        param_filter, param_filter_ud);
+    llama_set_param(model->output_norm_enc, param_filter, param_filter_ud);
+    llama_set_param(model->cls,             param_filter, param_filter_ud);
+    llama_set_param(model->cls_b,           param_filter, param_filter_ud);
+    llama_set_param(model->cls_out,         param_filter, param_filter_ud);
+    llama_set_param(model->cls_out_b,       param_filter, param_filter_ud);
+    llama_set_param(model->cls_norm,        param_filter, param_filter_ud);
+
+    for (struct llama_layer & layer : model->layers) {
+        for (size_t i = 0; i < sizeof(layer)/sizeof(struct ggml_tensor *); ++i) {
+            llama_set_param(reinterpret_cast<struct ggml_tensor **>(&layer)[i], param_filter, param_filter_ud);
+        }
+    }
+}
+
+void llama_context::opt_grpo_step(
+        const llama_token  * tokens,
+        const llama_pos    * pos,
+        const llama_seq_id * seq_ids,
+        const int32_t      * targets,
+        const float        * ref_tok_logp,
+        const float        * adv_weight,
+        const float        * kl_weight,
+        ggml_opt_result_t    result) {
+    GGML_ASSERT(opt_ctx);
+    const uint32_t n_ubatch = this->n_ubatch();
+    GGML_ASSERT(n_ubatch == this->n_ctx());
+
+    memory->clear(true);
+
+    struct llama_batch batch = llama_batch_init(n_ubatch, 0, 1);
+    batch.n_tokens = n_ubatch;
+    for (uint32_t i = 0; i < n_ubatch; ++i) {
+        batch.token   [i]    = tokens[i];
+        batch.pos     [i]    = pos[i];
+        batch.n_seq_id[i]    = 1;
+        batch.seq_id  [i][0] = seq_ids[i];
+        batch.logits  [i]    = true;
+    }
+
+    {
+        llama_batch_compat compat(this, batch);
+        if (!balloc->init(*compat.batch_ext, model.vocab, true)) {
+            LLAMA_LOG_ERROR("%s: failed to initialize batch\n", __func__);
+            llama_batch_free(batch);
+            return;
+        }
+    }
+
+    const uint32_t n_tokens_all = balloc->get_n_tokens();
+    n_queued_tokens += n_tokens_all;
+    embd_seq.clear();
+
+    auto mctx = memory->init_batch(*balloc, cparams.n_ubatch, true);
+    if (!mctx || mctx->get_status() != LLAMA_MEMORY_STATUS_SUCCESS) {
+        LLAMA_LOG_ERROR("%s: could not initialize batch\n", __func__);
+        llama_batch_free(batch);
+        return;
+    }
+
+    if (output_reserve(n_tokens_all) < n_tokens_all) {
+        LLAMA_LOG_ERROR("%s: could not reserve space for batch\n", __func__);
+        llama_batch_free(batch);
+        return;
+    }
+
+    const auto & ubatch = mctx->get_ubatch();
+    n_outputs = ubatch.n_tokens;
+    GGML_ASSERT(mctx->apply());
+
+    auto * res = get_gf_res_prev();
+    const auto gparams = graph_params(res, ubatch, mctx.get(), ctx_type_to_graph_type(cparams.ctx_type));
+    gf_res_prev_active = nullptr;
+    res->reset();
+
+    auto * gf = model.build_graph(gparams);
+
+    struct ggml_context * ctx_compute_opt;
+    {
+        const size_t size_gf = ggml_graph_size(gf);
+        const size_t size_meta = 8*size_gf*ggml_tensor_overhead() + 2*ggml_graph_overhead_custom(size_gf, /*grads = */ true);
+        struct ggml_init_params params = {
+            /*.mem_size   =*/ size_meta,
+            /*.mem_buffer =*/ nullptr,
+            /*.no_alloc   =*/ true,
+        };
+        ctx_compute_opt = ggml_init(params);
+    }
+
+    struct ggml_tensor * logits = res->get_logits();
+    GGML_ASSERT(logits->ne[1] == n_ubatch);
+
+    struct ggml_tensor * one_hot  = ggml_dup_tensor(ctx_compute_opt, logits);
+    struct ggml_tensor * ref_lp   = ggml_new_tensor_2d(ctx_compute_opt, GGML_TYPE_F32, 1, n_ubatch);
+    struct ggml_tensor * adv_w    = ggml_new_tensor_2d(ctx_compute_opt, GGML_TYPE_F32, 1, n_ubatch);
+    struct ggml_tensor * kl_w     = ggml_new_tensor_2d(ctx_compute_opt, GGML_TYPE_F32, 1, n_ubatch);
+    ggml_set_input(one_hot);
+    ggml_set_input(ref_lp);
+    ggml_set_input(adv_w);
+    ggml_set_input(kl_w);
+
+    struct ggml_tensor * probs           = ggml_soft_max(ctx_compute_opt, logits);
+    struct ggml_tensor * target_prob     = ggml_sum_rows(ctx_compute_opt, ggml_mul(ctx_compute_opt, probs, one_hot));
+    struct ggml_tensor * policy_tok_logp = ggml_log(ctx_compute_opt, target_prob);
+    struct ggml_tensor * pg_term         = ggml_mul(ctx_compute_opt, policy_tok_logp, adv_w);
+    struct ggml_tensor * log_ratio       = ggml_sub(ctx_compute_opt, ref_lp, policy_tok_logp);
+    struct ggml_tensor * r               = ggml_exp(ctx_compute_opt, log_ratio);
+    struct ggml_tensor * kl_term         = ggml_mul(ctx_compute_opt, ggml_sub(ctx_compute_opt, r, log_ratio), kl_w);
+    struct ggml_tensor * loss            = ggml_sum(ctx_compute_opt, ggml_add(ctx_compute_opt, pg_term, kl_term));
+
+    ggml_opt_prepare_alloc(opt_ctx, ctx_compute_opt, gf, res->get_inp_tokens(), loss);
+    ggml_opt_alloc(opt_ctx, /*backward =*/ true);
+
+    res->set_inputs(&ubatch);
+    ggml_set_zero(one_hot);
+    const float onef = 1.0f;
+    for (uint32_t i = 0; i < n_ubatch; ++i) {
+        GGML_ASSERT(targets[i] >= 0 && targets[i] < one_hot->ne[0]);
+        ggml_backend_tensor_set(one_hot, &onef, (i*one_hot->ne[0] + targets[i])*sizeof(float), sizeof(float));
+    }
+    ggml_backend_tensor_set(ref_lp, ref_tok_logp, 0, n_ubatch * sizeof(float));
+    ggml_backend_tensor_set(adv_w,  adv_weight,   0, n_ubatch * sizeof(float));
+    ggml_backend_tensor_set(kl_w,   kl_weight,    0, n_ubatch * sizeof(float));
+
+    copy_experts.reset();
+    ggml_opt_eval(opt_ctx, result);
+    ggml_free(ctx_compute_opt);
+    llama_batch_free(batch);
+}
+
 void llama_context::opt_epoch_iter(
         ggml_opt_dataset_t               dataset,
         ggml_opt_result_t                result,
@@ -4747,6 +4910,27 @@ bool llama_opt_param_filter_all(const struct ggml_tensor * tensor, void * userda
 
 void llama_opt_init(struct llama_context * ctx, struct llama_model * model, struct llama_opt_params lopt_params) {
     ctx->opt_init(model, lopt_params);
+}
+
+void llama_opt_grpo_init(
+        struct llama_context    * ctx,
+        struct llama_model      * model,
+        struct llama_opt_params   lopt_params,
+        int32_t                   opt_period) {
+    ctx->opt_grpo_init(model, lopt_params, opt_period);
+}
+
+void llama_opt_grpo_step(
+        struct llama_context * ctx,
+        const llama_token    * tokens,
+        const llama_pos      * pos,
+        const llama_seq_id   * seq_ids,
+        const int32_t        * targets,
+        const float          * ref_tok_logp,
+        const float          * adv_weight,
+        const float          * kl_weight,
+        ggml_opt_result_t      result) {
+    ctx->opt_grpo_step(tokens, pos, seq_ids, targets, ref_tok_logp, adv_weight, kl_weight, result);
 }
 
 void llama_opt_epoch(

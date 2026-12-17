@@ -1735,6 +1735,23 @@ extern "C" {
 
     LLAMA_API void llama_opt_init(struct llama_context * lctx, struct llama_model * model, struct llama_opt_params lopt_params);
 
+    LLAMA_API void llama_opt_grpo_init(
+            struct llama_context    * lctx,
+            struct llama_model      * model,
+            struct llama_opt_params   lopt_params,
+            int32_t                   opt_period);
+
+    LLAMA_API void llama_opt_grpo_step(
+            struct llama_context * lctx,
+            const llama_token    * tokens,
+            const llama_pos      * pos,
+            const llama_seq_id   * seq_ids,
+            const int32_t        * targets,
+            const float          * ref_tok_logp,
+            const float          * adv_weight,
+            const float          * kl_weight,
+            ggml_opt_result_t      result);
+
     LLAMA_API void llama_opt_epoch(
             struct llama_context    * lctx,
             ggml_opt_dataset_t        dataset,
