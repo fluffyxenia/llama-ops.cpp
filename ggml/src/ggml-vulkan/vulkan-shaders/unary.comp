@@ -3,6 +3,24 @@
 #include "types.glsl"
 #if defined(UNARY_MUL_FUSION)
 #include "generic_binary_head.glsl"
+#elif defined(CONTIG_VEC4)
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_control_flow_attributes : require
+
+layout (push_constant) uniform parameter
+{
+    uint ne;
+    uint ne00; uint ne01; uint ne02; uint ne03; uint nb00; uint nb01; uint nb02; uint nb03;
+    uint ne10; uint ne11; uint ne12; uint ne13; uint nb10; uint nb11; uint nb12; uint nb13;
+    uint misalign_offsets;
+    float param1; float param2; float param3; float param4;
+
+    uint ne0_012mp; uint ne0_01mp;  uint ne0_0mp;  uint ne0_Ls;
+    uint ne1_012mp; uint ne1_01mp;  uint ne1_0mp;  uint ne1_Ls;
+} p;
+
+layout (binding = 0) readonly buffer A4 { A_TYPEV4 data_a4[]; };
+layout (binding = 1) writeonly buffer D4 { D_TYPEV4 data_d4[]; };
 #else
 #include "generic_unary_head.glsl"
 #endif
@@ -15,6 +33,8 @@ layout(constant_id = 1) const bool op_on_b = false;
 #if defined(UNARY_MUL_FUSION)
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 const uint num_threads = 256;
+#elif defined(CONTIG_VEC4)
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 #else
 layout(local_size_x = 512, local_size_y = 1, local_size_z = 1) in;
 #endif
@@ -171,9 +191,8 @@ float op_trunc(float x) {
 }
 
 void main() {
-    uint idx = get_idx();
-
 #if defined(UNARY_MUL_FUSION)
+    uint idx = get_idx();
     // keep total threads at 512
     [[unroll]] for (uint iter = 0; iter < 2; ++iter) {
         if (idx >= p.ne) {
@@ -192,7 +211,20 @@ void main() {
 
         idx += num_threads;
     }
+#elif defined(CONTIG_VEC4)
+    const uint base4 = gl_GlobalInvocationID.z * 65536 + gl_GlobalInvocationID.y * 128 + gl_GlobalInvocationID.x * 2;
+    const uint n4 = p.ne >> 2;
+    if (base4 + 1 < n4) {
+        const vec4 a0 = vec4(data_a4[base4]);
+        const vec4 a1 = vec4(data_a4[base4 + 1]);
+        data_d4[base4]     = D_TYPEV4(vec4(OP(a0.x), OP(a0.y), OP(a0.z), OP(a0.w)));
+        data_d4[base4 + 1] = D_TYPEV4(vec4(OP(a1.x), OP(a1.y), OP(a1.z), OP(a1.w)));
+    } else if (base4 < n4) {
+        const vec4 a0 = vec4(data_a4[base4]);
+        data_d4[base4]     = D_TYPEV4(vec4(OP(a0.x), OP(a0.y), OP(a0.z), OP(a0.w)));
+    }
 #else
+    uint idx = get_idx();
     if (idx >= p.ne) {
         return;
     }

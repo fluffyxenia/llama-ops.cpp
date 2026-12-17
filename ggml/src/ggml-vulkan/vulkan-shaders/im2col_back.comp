@@ -8,9 +8,6 @@
 // dst (input gradient) layout: [IW, IH, IC, N]  (contiguous F32)
 // src0 (im2col gradient) layout: [IC*KH*KW, OW, OH, N] (contiguous F32)
 // src1 (kernel) is only used for its shape (KW = ne0, KH = ne1).
-//
-// Mirrors ggml_compute_forward_im2col_back_f32() in ggml-cpu/ops.cpp exactly,
-// including the stride divisibility checks for s0/s1.
 
 layout(push_constant) uniform parameter {
     uint IC;
@@ -31,36 +28,57 @@ layout (binding = 1) readonly buffer K { float kern[]; }; // unused; shape only
 layout (binding = 2) writeonly buffer D { float dst[]; };
 
 void im2col_back(const uint idx) {
-    const uint iw = idx % p.IW;
-    const uint ih = (idx / p.IW) % p.IH;
-    const uint ic = (idx / (p.IW * p.IH)) % p.IC;
-    const uint n = idx / (p.IW * p.IH * p.IC);
+    const uint IWH = p.IW * p.IH;
+    const uint n_ic = idx / IWH;
+    const uint rem = idx - n_ic * IWH;
+    const uint ih = rem / p.IW;
+    const uint iw = rem - ih * p.IW;
+    const uint n = n_ic / p.IC;
+    const uint ic = n_ic - n * p.IC;
 
     const uint KHW = p.KH * p.KW;
+    const uint grad_ic_base = ic * KHW;
     float sum = 0.0;
 
-    for (uint kh = 0; kh < p.KH; ++kh) {
-        for (uint kw = 0; kw < p.KW; ++kw) {
-            // CPU: tmpw = iiw + p0 - ikw*d0; skip if tmpw % s0 != 0
-            const int tmpw = int(iw) + p.p0 - int(kw) * p.d0;
-            if (tmpw % p.s0 != 0) {
+    if (p.s0 == 1 && p.s1 == 1) {
+        const uint n_oh_base = n * p.OH;
+        for (uint kh = 0; kh < p.KH; ++kh) {
+            const int ioh = int(ih) + p.p1 - int(kh) * p.d1;
+            if (ioh < 0 || uint(ioh) >= p.OH) {
                 continue;
             }
-            const int iow = tmpw / p.s0;
-
+            const uint row_base = (n_oh_base + uint(ioh)) * p.OW * p.CHW + grad_ic_base + kh * p.KW;
+            for (uint kw = 0; kw < p.KW; ++kw) {
+                const int iow = int(iw) + p.p0 - int(kw) * p.d0;
+                if (iow < 0 || uint(iow) >= p.OW) {
+                    continue;
+                }
+                sum += grad[row_base + uint(iow) * p.CHW + kw];
+            }
+        }
+    } else {
+        const uint n_oh_base = n * p.OH;
+        for (uint kh = 0; kh < p.KH; ++kh) {
             const int tmph = int(ih) + p.p1 - int(kh) * p.d1;
             if (tmph % p.s1 != 0) {
                 continue;
             }
             const int ioh = tmph / p.s1;
-
-            if (iow < 0 || uint(iow) >= p.OW || ioh < 0 || uint(ioh) >= p.OH) {
+            if (ioh < 0 || uint(ioh) >= p.OH) {
                 continue;
             }
-
-            const uint gidx = ((n * p.OH + uint(ioh)) * p.OW + uint(iow)) * p.CHW
-                            + ic * KHW + kh * p.KW + kw;
-            sum += grad[gidx];
+            const uint row_base = (n_oh_base + uint(ioh)) * p.OW * p.CHW + grad_ic_base + kh * p.KW;
+            for (uint kw = 0; kw < p.KW; ++kw) {
+                const int tmpw = int(iw) + p.p0 - int(kw) * p.d0;
+                if (tmpw % p.s0 != 0) {
+                    continue;
+                }
+                const int iow = tmpw / p.s0;
+                if (iow < 0 || uint(iow) >= p.OW) {
+                    continue;
+                }
+                sum += grad[row_base + uint(iow) * p.CHW + kw];
+            }
         }
     }
 

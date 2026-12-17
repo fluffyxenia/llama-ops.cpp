@@ -4,13 +4,6 @@
 // One invocation computes one element of the input-gradient tensor by GATHERING
 // from the pooling-gradient tensor. No atomics needed: every dst element is
 // written by exactly one thread, and all contributions to it are summed here.
-//
-// src0 (pool gradient) layout: [OW, OH, OC, N]   (contiguous F32)
-// src1 (forward input) layout: [IW, IH, OC, N]  (contiguous F32)
-// dst  (input gradient) layout: same as src1
-//
-// Mirrors ggml_compute_forward_pool_2d_back() in ggml-cpu/ops.cpp exactly,
-// including the "strict > wins, first (smallest ky,kx) on ties" MAX rule.
 
 layout(push_constant) uniform parameter {
     uint IW; uint IH;
@@ -33,18 +26,71 @@ layout (binding = 2) writeonly buffer D { float dst[]; };
 #define OP_POOL_AVG 1u
 #define FLT_MAX 3.402823466e+38F
 
+float eval_max_window(const uint plane, const uint iw, const uint ih, const int ox, const int oy) {
+    float maxval = -FLT_MAX;
+    int maxx = -1;
+    int maxy = -1;
+    for (int wy = 0; wy < p.k1; ++wy) {
+        const int ix_y = -p.p1 + oy * p.s1 + wy;
+        if (ix_y < 0 || uint(ix_y) >= p.IH) {
+            continue;
+        }
+        const uint fwd_row = (plane * p.IH + uint(ix_y)) * p.IW;
+        for (int wx = 0; wx < p.k0; ++wx) {
+            const int ix_x = -p.p0 + ox * p.s0 + wx;
+            if (ix_x < 0 || uint(ix_x) >= p.IW) {
+                continue;
+            }
+            const float val = fwd[fwd_row + uint(ix_x)];
+            if (val > maxval) { // strict: first maximum wins, like CPU
+                maxval = val;
+                maxx = ix_x;
+                maxy = ix_y;
+            }
+        }
+    }
+    if (maxx == int(iw) && maxy == int(ih)) {
+        return grad[(plane * p.OH + uint(oy)) * p.OW + uint(ox)];
+    }
+    return 0.0;
+}
+
 void pool2d_back(const uint idx) {
-    const uint iw = idx % p.IW;
-    const uint ih = (idx / p.IW) % p.IH;
-    const uint plane = idx / (p.IW * p.IH);
+    const uint IWH = p.IW * p.IH;
+    const uint plane = idx / IWH;
+    const uint rem = idx - plane * IWH;
+    const uint ih = rem / p.IW;
+    const uint iw = rem - ih * p.IW;
 
     const float inv_ka = 1.0 / float(p.k0 * p.k1);
     float res = 0.0;
 
+    if (p.s0 == p.k0 && p.s1 == p.k1 && p.p0 >= 0 && p.p1 >= 0) {
+        // Non-overlapping windows: each input pixel maps to at most one output cell.
+        const uint ox = (iw + uint(p.p0)) / uint(p.s0);
+        const uint oy = (ih + uint(p.p1)) / uint(p.s1);
+        if (ox < p.OW && oy < p.OH) {
+            if (p.op == OP_POOL_AVG) {
+                res = grad[(plane * p.OH + oy) * p.OW + ox] * inv_ka;
+            } else {
+                res = eval_max_window(plane, iw, ih, int(ox), int(oy));
+            }
+        }
+        dst[idx] = res;
+        return;
+    }
+
     for (int ky = 0; ky < p.k1; ++ky) {
+        const int tmph = int(ih) + p.p1 - ky;
+        if (tmph % p.s1 != 0) {
+            continue;
+        }
+        const int oy = tmph / p.s1;
+        if (oy < 0 || uint(oy) >= p.OH) {
+            continue;
+        }
+        const uint grad_row = (plane * p.OH + uint(oy)) * p.OW;
         for (int kx = 0; kx < p.k0; ++kx) {
-            // Output cell whose window contains this input pixel:
-            // ix = -p0 + ox*s0 + kx  =>  ox = (ix + p0 - kx) / s0
             const int tmpw = int(iw) + p.p0 - kx;
             if (tmpw % p.s0 != 0) {
                 continue;
@@ -54,45 +100,10 @@ void pool2d_back(const uint idx) {
                 continue;
             }
 
-            const int tmph = int(ih) + p.p1 - ky;
-            if (tmph % p.s1 != 0) {
-                continue;
-            }
-            const int oy = tmph / p.s1;
-            if (oy < 0 || uint(oy) >= p.OH) {
-                continue;
-            }
-
-            const uint gidx = (plane * p.OH + uint(oy)) * p.OW + uint(ox);
-
             if (p.op == OP_POOL_AVG) {
-                res += grad[gidx] * inv_ka;
+                res += grad[grad_row + uint(ox)] * inv_ka;
             } else {
-                // Recompute this output window's argmax from the FORWARD input.
-                float maxval = -FLT_MAX;
-                int maxx = -1;
-                int maxy = -1;
-                for (int wy = 0; wy < p.k1; ++wy) {
-                    const int ix_y = -p.p1 + oy * p.s1 + wy;
-                    if (ix_y < 0 || uint(ix_y) >= p.IH) {
-                        continue;
-                    }
-                    for (int wx = 0; wx < p.k0; ++wx) {
-                        const int ix_x = -p.p0 + ox * p.s0 + wx;
-                        if (ix_x < 0 || uint(ix_x) >= p.IW) {
-                            continue;
-                        }
-                        const float val = fwd[(plane * p.IH + uint(ix_y)) * p.IW + uint(ix_x)];
-                        if (val > maxval) { // strict: first maximum wins, like CPU
-                            maxval = val;
-                            maxx = ix_x;
-                            maxy = ix_y;
-                        }
-                    }
-                }
-                if (maxx == int(iw) && maxy == int(ih)) {
-                    res += grad[gidx];
-                }
+                res += eval_max_window(plane, iw, ih, ox, oy);
             }
         }
     }

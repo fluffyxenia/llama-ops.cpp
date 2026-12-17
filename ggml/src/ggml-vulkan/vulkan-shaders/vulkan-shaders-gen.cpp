@@ -914,14 +914,15 @@ void process_shaders() {
         s += std::string(dst_f16 ? "_f16" : "_f32");
         return s;
     };
-    for (std::string op : {"add", "sub", "mul", "div", "add_rms", }) {
+    for (std::string op : {"add", "sub", "mul", "div", "add_rms", "add_contig", "sub_contig", "mul_contig", "div_contig"}) {
     for (auto src0_f16 : {false, true}) {
     for (auto src1_f16 : {false, true}) {
     for (auto dst_f16  : {false, true}) {
-        auto source = op == "add_rms" ? std::string("add") : op;
+        auto source = (op == "add_rms" || op == "add_contig") ? std::string("add") : (op == "sub_contig" ? std::string("sub") : (op == "mul_contig" ? std::string("mul") : (op == "div_contig" ? std::string("div") : op)));
         auto name = op + get_suffix(src0_f16, src1_f16, dst_f16);
         auto add_rms = op == "add_rms" ? "1" : "0";
-        string_to_spv(name.c_str(), source + ".comp", {{"A_TYPE", get_type_str(src0_f16)}, {"B_TYPE", get_type_str(src1_f16)}, {"D_TYPE", get_type_str(dst_f16)}, {"FLOAT_TYPE", "float"}, {"ADD_RMS" , add_rms}});
+        auto contig_vec4 = (op == "add_contig" || op == "sub_contig" || op == "mul_contig" || op == "div_contig") ? "1" : "0";
+        string_to_spv(name.c_str(), source + ".comp", {{"A_TYPE", get_type_str(src0_f16)}, {"B_TYPE", get_type_str(src1_f16)}, {"D_TYPE", get_type_str(dst_f16)}, {"A_TYPEV4", src0_f16 ? "f16vec4" : "vec4"}, {"B_TYPEV4", src1_f16 ? "f16vec4" : "vec4"}, {"D_TYPEV4", dst_f16 ? "f16vec4" : "vec4"}, {"FLOAT_TYPE", "float"}, {"ADD_RMS" , add_rms}, {"CONTIG_VEC4", contig_vec4}});
     }
     }
     }
@@ -1027,6 +1028,62 @@ void process_shaders() {
 
     string_to_spv("softplus_f16",   "unary.comp",       {{"A_TYPE", "float16_t"},   {"D_TYPE", "float16_t"}, {"OP", "op_softplus"}});
     string_to_spv("softplus_f32",   "unary.comp",       {{"A_TYPE", "float"},       {"D_TYPE", "float"},     {"OP", "op_softplus"}});
+    string_to_spv("exp_contig_f16", "unary.comp", {{"A_TYPE", "float16_t"}, {"D_TYPE", "float16_t"}, {"A_TYPEV4", "f16vec4"}, {"D_TYPEV4", "f16vec4"}, {"OP", "op_exp"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("exp_contig_f32", "unary.comp", {{"A_TYPE", "float"},     {"D_TYPE", "float"},     {"A_TYPEV4", "vec4"},    {"D_TYPEV4", "vec4"},    {"OP", "op_exp"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("expm1_contig_f16", "unary.comp", {{"A_TYPE", "float16_t"}, {"D_TYPE", "float16_t"}, {"A_TYPEV4", "f16vec4"}, {"D_TYPEV4", "f16vec4"}, {"OP", "op_expm1"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("expm1_contig_f32", "unary.comp", {{"A_TYPE", "float"},     {"D_TYPE", "float"},     {"A_TYPEV4", "vec4"},    {"D_TYPEV4", "vec4"},    {"OP", "op_expm1"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("gelu_contig_f16", "unary.comp", {{"A_TYPE", "float16_t"}, {"D_TYPE", "float16_t"}, {"A_TYPEV4", "f16vec4"}, {"D_TYPEV4", "f16vec4"}, {"OP", "op_gelu"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("gelu_contig_f32", "unary.comp", {{"A_TYPE", "float"},     {"D_TYPE", "float"},     {"A_TYPEV4", "vec4"},    {"D_TYPEV4", "vec4"},    {"OP", "op_gelu"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("gelu_erf_contig_f16", "unary.comp", {{"A_TYPE", "float16_t"}, {"D_TYPE", "float16_t"}, {"A_TYPEV4", "f16vec4"}, {"D_TYPEV4", "f16vec4"}, {"OP", "op_gelu_erf"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("gelu_erf_contig_f32", "unary.comp", {{"A_TYPE", "float"},     {"D_TYPE", "float"},     {"A_TYPEV4", "vec4"},    {"D_TYPEV4", "vec4"},    {"OP", "op_gelu_erf"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("gelu_quick_contig_f16", "unary.comp", {{"A_TYPE", "float16_t"}, {"D_TYPE", "float16_t"}, {"A_TYPEV4", "f16vec4"}, {"D_TYPEV4", "f16vec4"}, {"OP", "op_gelu_quick"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("gelu_quick_contig_f32", "unary.comp", {{"A_TYPE", "float"},     {"D_TYPE", "float"},     {"A_TYPEV4", "vec4"},    {"D_TYPEV4", "vec4"},    {"OP", "op_gelu_quick"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("silu_contig_f16", "unary.comp", {{"A_TYPE", "float16_t"}, {"D_TYPE", "float16_t"}, {"A_TYPEV4", "f16vec4"}, {"D_TYPEV4", "f16vec4"}, {"OP", "op_silu"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("silu_contig_f32", "unary.comp", {{"A_TYPE", "float"},     {"D_TYPE", "float"},     {"A_TYPEV4", "vec4"},    {"D_TYPEV4", "vec4"},    {"OP", "op_silu"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("relu_contig_f16", "unary.comp", {{"A_TYPE", "float16_t"}, {"D_TYPE", "float16_t"}, {"A_TYPEV4", "f16vec4"}, {"D_TYPEV4", "f16vec4"}, {"OP", "op_relu"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("relu_contig_f32", "unary.comp", {{"A_TYPE", "float"},     {"D_TYPE", "float"},     {"A_TYPEV4", "vec4"},    {"D_TYPEV4", "vec4"},    {"OP", "op_relu"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("sqr_contig_f16", "unary.comp", {{"A_TYPE", "float16_t"}, {"D_TYPE", "float16_t"}, {"A_TYPEV4", "f16vec4"}, {"D_TYPEV4", "f16vec4"}, {"OP", "op_sqr"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("sqr_contig_f32", "unary.comp", {{"A_TYPE", "float"},     {"D_TYPE", "float"},     {"A_TYPEV4", "vec4"},    {"D_TYPEV4", "vec4"},    {"OP", "op_sqr"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("sqrt_contig_f16", "unary.comp", {{"A_TYPE", "float16_t"}, {"D_TYPE", "float16_t"}, {"A_TYPEV4", "f16vec4"}, {"D_TYPEV4", "f16vec4"}, {"OP", "op_sqrt"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("sqrt_contig_f32", "unary.comp", {{"A_TYPE", "float"},     {"D_TYPE", "float"},     {"A_TYPEV4", "vec4"},    {"D_TYPEV4", "vec4"},    {"OP", "op_sqrt"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("sin_contig_f16", "unary.comp", {{"A_TYPE", "float16_t"}, {"D_TYPE", "float16_t"}, {"A_TYPEV4", "f16vec4"}, {"D_TYPEV4", "f16vec4"}, {"OP", "op_sin"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("sin_contig_f32", "unary.comp", {{"A_TYPE", "float"},     {"D_TYPE", "float"},     {"A_TYPEV4", "vec4"},    {"D_TYPEV4", "vec4"},    {"OP", "op_sin"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("cos_contig_f16", "unary.comp", {{"A_TYPE", "float16_t"}, {"D_TYPE", "float16_t"}, {"A_TYPEV4", "f16vec4"}, {"D_TYPEV4", "f16vec4"}, {"OP", "op_cos"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("cos_contig_f32", "unary.comp", {{"A_TYPE", "float"},     {"D_TYPE", "float"},     {"A_TYPEV4", "vec4"},    {"D_TYPEV4", "vec4"},    {"OP", "op_cos"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("clamp_contig_f16", "unary.comp", {{"A_TYPE", "float16_t"}, {"D_TYPE", "float16_t"}, {"A_TYPEV4", "f16vec4"}, {"D_TYPEV4", "f16vec4"}, {"OP", "op_clamp"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("clamp_contig_f32", "unary.comp", {{"A_TYPE", "float"},     {"D_TYPE", "float"},     {"A_TYPEV4", "vec4"},    {"D_TYPEV4", "vec4"},    {"OP", "op_clamp"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("leaky_relu_contig_f16", "unary.comp", {{"A_TYPE", "float16_t"}, {"D_TYPE", "float16_t"}, {"A_TYPEV4", "f16vec4"}, {"D_TYPEV4", "f16vec4"}, {"OP", "op_leaky_relu"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("leaky_relu_contig_f32", "unary.comp", {{"A_TYPE", "float"},     {"D_TYPE", "float"},     {"A_TYPEV4", "vec4"},    {"D_TYPEV4", "vec4"},    {"OP", "op_leaky_relu"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("neg_contig_f16", "unary.comp", {{"A_TYPE", "float16_t"}, {"D_TYPE", "float16_t"}, {"A_TYPEV4", "f16vec4"}, {"D_TYPEV4", "f16vec4"}, {"OP", "op_neg"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("neg_contig_f32", "unary.comp", {{"A_TYPE", "float"},     {"D_TYPE", "float"},     {"A_TYPEV4", "vec4"},    {"D_TYPEV4", "vec4"},    {"OP", "op_neg"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("tanh_contig_f16", "unary.comp", {{"A_TYPE", "float16_t"}, {"D_TYPE", "float16_t"}, {"A_TYPEV4", "f16vec4"}, {"D_TYPEV4", "f16vec4"}, {"OP", "op_tanh"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("tanh_contig_f32", "unary.comp", {{"A_TYPE", "float"},     {"D_TYPE", "float"},     {"A_TYPEV4", "vec4"},    {"D_TYPEV4", "vec4"},    {"OP", "op_tanh"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("sigmoid_contig_f16", "unary.comp", {{"A_TYPE", "float16_t"}, {"D_TYPE", "float16_t"}, {"A_TYPEV4", "f16vec4"}, {"D_TYPEV4", "f16vec4"}, {"OP", "op_sigmoid"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("sigmoid_contig_f32", "unary.comp", {{"A_TYPE", "float"},     {"D_TYPE", "float"},     {"A_TYPEV4", "vec4"},    {"D_TYPEV4", "vec4"},    {"OP", "op_sigmoid"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("hardsigmoid_contig_f16", "unary.comp", {{"A_TYPE", "float16_t"}, {"D_TYPE", "float16_t"}, {"A_TYPEV4", "f16vec4"}, {"D_TYPEV4", "f16vec4"}, {"OP", "op_hardsigmoid"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("hardsigmoid_contig_f32", "unary.comp", {{"A_TYPE", "float"},     {"D_TYPE", "float"},     {"A_TYPEV4", "vec4"},    {"D_TYPEV4", "vec4"},    {"OP", "op_hardsigmoid"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("hardswish_contig_f16", "unary.comp", {{"A_TYPE", "float16_t"}, {"D_TYPE", "float16_t"}, {"A_TYPEV4", "f16vec4"}, {"D_TYPEV4", "f16vec4"}, {"OP", "op_hardswish"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("hardswish_contig_f32", "unary.comp", {{"A_TYPE", "float"},     {"D_TYPE", "float"},     {"A_TYPEV4", "vec4"},    {"D_TYPEV4", "vec4"},    {"OP", "op_hardswish"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("abs_contig_f16", "unary.comp", {{"A_TYPE", "float16_t"}, {"D_TYPE", "float16_t"}, {"A_TYPEV4", "f16vec4"}, {"D_TYPEV4", "f16vec4"}, {"OP", "op_abs"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("abs_contig_f32", "unary.comp", {{"A_TYPE", "float"},     {"D_TYPE", "float"},     {"A_TYPEV4", "vec4"},    {"D_TYPEV4", "vec4"},    {"OP", "op_abs"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("elu_contig_f16", "unary.comp", {{"A_TYPE", "float16_t"}, {"D_TYPE", "float16_t"}, {"A_TYPEV4", "f16vec4"}, {"D_TYPEV4", "f16vec4"}, {"OP", "op_elu"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("elu_contig_f32", "unary.comp", {{"A_TYPE", "float"},     {"D_TYPE", "float"},     {"A_TYPEV4", "vec4"},    {"D_TYPEV4", "vec4"},    {"OP", "op_elu"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("xielu_contig_f16", "unary.comp", {{"A_TYPE", "float16_t"}, {"D_TYPE", "float16_t"}, {"A_TYPEV4", "f16vec4"}, {"D_TYPEV4", "f16vec4"}, {"OP", "op_xielu"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("xielu_contig_f32", "unary.comp", {{"A_TYPE", "float"},     {"D_TYPE", "float"},     {"A_TYPEV4", "vec4"},    {"D_TYPEV4", "vec4"},    {"OP", "op_xielu"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("sgn_contig_f16", "unary.comp", {{"A_TYPE", "float16_t"}, {"D_TYPE", "float16_t"}, {"A_TYPEV4", "f16vec4"}, {"D_TYPEV4", "f16vec4"}, {"OP", "op_sgn"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("sgn_contig_f32", "unary.comp", {{"A_TYPE", "float"},     {"D_TYPE", "float"},     {"A_TYPEV4", "vec4"},    {"D_TYPEV4", "vec4"},    {"OP", "op_sgn"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("softplus_contig_f16", "unary.comp", {{"A_TYPE", "float16_t"}, {"D_TYPE", "float16_t"}, {"A_TYPEV4", "f16vec4"}, {"D_TYPEV4", "f16vec4"}, {"OP", "op_softplus"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("softplus_contig_f32", "unary.comp", {{"A_TYPE", "float"},     {"D_TYPE", "float"},     {"A_TYPEV4", "vec4"},    {"D_TYPEV4", "vec4"},    {"OP", "op_softplus"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("step_contig_f16", "unary.comp", {{"A_TYPE", "float16_t"}, {"D_TYPE", "float16_t"}, {"A_TYPEV4", "f16vec4"}, {"D_TYPEV4", "f16vec4"}, {"OP", "op_step"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("step_contig_f32", "unary.comp", {{"A_TYPE", "float"},     {"D_TYPE", "float"},     {"A_TYPEV4", "vec4"},    {"D_TYPEV4", "vec4"},    {"OP", "op_step"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("round_contig_f16", "unary.comp", {{"A_TYPE", "float16_t"}, {"D_TYPE", "float16_t"}, {"A_TYPEV4", "f16vec4"}, {"D_TYPEV4", "f16vec4"}, {"OP", "op_round"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("round_contig_f32", "unary.comp", {{"A_TYPE", "float"},     {"D_TYPE", "float"},     {"A_TYPEV4", "vec4"},    {"D_TYPEV4", "vec4"},    {"OP", "op_round"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("ceil_contig_f16", "unary.comp", {{"A_TYPE", "float16_t"}, {"D_TYPE", "float16_t"}, {"A_TYPEV4", "f16vec4"}, {"D_TYPEV4", "f16vec4"}, {"OP", "op_ceil"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("ceil_contig_f32", "unary.comp", {{"A_TYPE", "float"},     {"D_TYPE", "float"},     {"A_TYPEV4", "vec4"},    {"D_TYPEV4", "vec4"},    {"OP", "op_ceil"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("floor_contig_f16", "unary.comp", {{"A_TYPE", "float16_t"}, {"D_TYPE", "float16_t"}, {"A_TYPEV4", "f16vec4"}, {"D_TYPEV4", "f16vec4"}, {"OP", "op_floor"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("floor_contig_f32", "unary.comp", {{"A_TYPE", "float"},     {"D_TYPE", "float"},     {"A_TYPEV4", "vec4"},    {"D_TYPEV4", "vec4"},    {"OP", "op_floor"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("trunc_contig_f16", "unary.comp", {{"A_TYPE", "float16_t"}, {"D_TYPE", "float16_t"}, {"A_TYPEV4", "f16vec4"}, {"D_TYPEV4", "f16vec4"}, {"OP", "op_trunc"}, {"CONTIG_VEC4", "1"}});
+    string_to_spv("trunc_contig_f32", "unary.comp", {{"A_TYPE", "float"},     {"D_TYPE", "float"},     {"A_TYPEV4", "vec4"},    {"D_TYPEV4", "vec4"},    {"OP", "op_trunc"}, {"CONTIG_VEC4", "1"}});
 
     string_to_spv("gelu_mul_f32",    "unary.comp",      {{"A_TYPE", "float"},       {"B_TYPE", "float"},     {"D_TYPE", "float"},     {"FLOAT_TYPE", "float"}, {"OP", "op_gelu"},     {"UNARY_MUL_FUSION", "1"}});
     string_to_spv("gelu_mul_f16",    "unary.comp",      {{"A_TYPE", "float16_t"},   {"B_TYPE", "float16_t"}, {"D_TYPE", "float16_t"}, {"FLOAT_TYPE", "float"}, {"OP", "op_gelu"},     {"UNARY_MUL_FUSION", "1"}});
@@ -1293,11 +1350,11 @@ void write_output_files() {
     }
 
     std::string suffixes[2] = {"_f32", "_f16"};
-    for (std::string op : {"add", "sub", "mul", "div", "add_rms"}) {
+    for (std::string op : {"add", "sub", "mul", "div", "add_rms", "add_contig", "sub_contig", "mul_contig", "div_contig"}) {
         hdr << "extern const void * " << op << "_data[2][2][2];\n";
         hdr << "extern const uint64_t " << op << "_len[2][2][2];\n";
 
-        std::string op_file = op == "add_rms" ? "add.comp" : std::string(op) + ".comp";
+        std::string op_file = (op == "add_rms" || op == "add_contig") ? "add.comp" : (op == "sub_contig" ? "sub.comp" : (op == "mul_contig" ? "mul.comp" : (op == "div_contig" ? "div.comp" : std::string(op) + ".comp")));
         if (basename(input_filepath) != op_file) {
             continue;
         }

@@ -3375,6 +3375,10 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
 
     CREATE_BINARY(add, , {0}, 4)
     CREATE_BINARY(add, _norepeat, {1}, 4)
+    CREATE_BINARY(add_contig, , {}, 4)
+    CREATE_BINARY(sub_contig, , {}, 3)
+    CREATE_BINARY(mul_contig, , {}, 3)
+    CREATE_BINARY(div_contig, , {}, 3)
     CREATE_BINARY(sub, , {0}, 3)
     CREATE_BINARY(sub, _norepeat, {1}, 3)
     CREATE_BINARY(mul, , {0}, 3)
@@ -3430,7 +3434,9 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
 
 #define CREATE_UNARY(name)  \
     ggml_vk_create_pipeline(device, device->pipeline_ ## name [0], #name "_f32", name ## _f32_len, name ## _f32_data, "main", 2, sizeof(vk_op_unary_push_constants), {512, 1, 1}, {}, 1);  \
-    ggml_vk_create_pipeline(device, device->pipeline_ ## name [1], #name "_f16", name ## _f16_len, name ## _f16_data, "main", 2, sizeof(vk_op_unary_push_constants), {512, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_ ## name [1], #name "_f16", name ## _f16_len, name ## _f16_data, "main", 2, sizeof(vk_op_unary_push_constants), {512, 1, 1}, {}, 1);  \
+    ggml_vk_create_pipeline(device, device->pipeline_ ## name ## _contig [0], #name "_contig_f32", name ## _contig_f32_len, name ## _contig_f32_data, "main", 2, sizeof(vk_op_unary_push_constants), {512, 1, 1}, {}, 1);  \
+    ggml_vk_create_pipeline(device, device->pipeline_ ## name ## _contig [1], #name "_contig_f16", name ## _contig_f16_len, name ## _contig_f16_data, "main", 2, sizeof(vk_op_unary_push_constants), {512, 1, 1}, {}, 1);
 
     CREATE_UNARY(elu)
     CREATE_UNARY(gelu)
@@ -8790,6 +8796,12 @@ static vk_pipeline ggml_vk_rms_norm_pipeline(const std::array<vk_pipeline, 3> & 
 }
 
 static vk_pipeline ggml_vk_op_get_pipeline(ggml_backend_vk_context * ctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * src2, const ggml_tensor * dst, ggml_op op) {
+    const bool contig_vec4 = src0 != nullptr && dst != nullptr &&
+        ggml_is_contiguous(src0) && ggml_is_contiguous(dst) &&
+        (ggml_nelements(dst) % 4) == 0 &&
+        get_misalign_bytes(ctx, src0) == 0 && get_misalign_bytes(ctx, dst) == 0 &&
+        (ggml_vk_tensor_buffer_offset(ctx, src0) % 16) == 0 &&
+        (ggml_vk_tensor_buffer_offset(ctx, dst) % 16) == 0;
     switch (op) {
     case GGML_OP_GET_ROWS:
         GGML_ASSERT(src1->type == GGML_TYPE_I32);
@@ -8844,22 +8856,40 @@ static vk_pipeline ggml_vk_op_get_pipeline(ggml_backend_vk_context * ctx, const 
                 auto pipelines = ggml_are_same_shape(src0, src1) ? ctx->device->pipeline_add_rms_norepeat : ctx->device->pipeline_add_rms;
                 return pipelines[src0->type == GGML_TYPE_F16][src1->type == GGML_TYPE_F16][dst->type == GGML_TYPE_F16];
             } else {
+                if (ggml_are_same_shape(src0, src1) &&
+                    ggml_is_contiguous(src0) && ggml_is_contiguous(src1) && ggml_is_contiguous(dst) &&
+                    (ggml_nelements(dst) % 4) == 0 &&
+                    get_misalign_bytes(ctx, src0) == 0 && get_misalign_bytes(ctx, src1) == 0 && get_misalign_bytes(ctx, dst) == 0 &&
+                    (ggml_vk_tensor_buffer_offset(ctx, src0) % 16) == 0 &&
+                    (ggml_vk_tensor_buffer_offset(ctx, src1) % 16) == 0 &&
+                    (ggml_vk_tensor_buffer_offset(ctx, dst) % 16) == 0) {
+                    return ctx->device->pipeline_add_contig[src0->type == GGML_TYPE_F16][src1->type == GGML_TYPE_F16][dst->type == GGML_TYPE_F16];
+                }
                 auto pipelines = ggml_are_same_shape(src0, src1) ? ctx->device->pipeline_add_norepeat : ctx->device->pipeline_add;
                 return pipelines[src0->type == GGML_TYPE_F16][src1->type == GGML_TYPE_F16][dst->type == GGML_TYPE_F16];
             }
         }
         case GGML_OP_SUB:
         {
+            if (ggml_are_same_shape(src0, src1) && ggml_is_contiguous(src0) && ggml_is_contiguous(src1) && ggml_is_contiguous(dst) && (ggml_nelements(dst) % 4) == 0 && get_misalign_bytes(ctx, src0) == 0 && get_misalign_bytes(ctx, src1) == 0 && get_misalign_bytes(ctx, dst) == 0 && (ggml_vk_tensor_buffer_offset(ctx, src0) % 16) == 0 && (ggml_vk_tensor_buffer_offset(ctx, src1) % 16) == 0 && (ggml_vk_tensor_buffer_offset(ctx, dst) % 16) == 0) {
+                return ctx->device->pipeline_sub_contig[src0->type == GGML_TYPE_F16][src1->type == GGML_TYPE_F16][dst->type == GGML_TYPE_F16];
+            }
             auto pipelines = ggml_are_same_shape(src0, src1) ? ctx->device->pipeline_sub_norepeat : ctx->device->pipeline_sub;
             return pipelines[src0->type == GGML_TYPE_F16][src1->type == GGML_TYPE_F16][dst->type == GGML_TYPE_F16];
         }
         case GGML_OP_MUL:
         {
+            if (ggml_are_same_shape(src0, src1) && ggml_is_contiguous(src0) && ggml_is_contiguous(src1) && ggml_is_contiguous(dst) && (ggml_nelements(dst) % 4) == 0 && get_misalign_bytes(ctx, src0) == 0 && get_misalign_bytes(ctx, src1) == 0 && get_misalign_bytes(ctx, dst) == 0 && (ggml_vk_tensor_buffer_offset(ctx, src0) % 16) == 0 && (ggml_vk_tensor_buffer_offset(ctx, src1) % 16) == 0 && (ggml_vk_tensor_buffer_offset(ctx, dst) % 16) == 0) {
+                return ctx->device->pipeline_mul_contig[src0->type == GGML_TYPE_F16][src1->type == GGML_TYPE_F16][dst->type == GGML_TYPE_F16];
+            }
             auto pipelines = ggml_are_same_shape(src0, src1) ? ctx->device->pipeline_mul_norepeat : ctx->device->pipeline_mul;
             return pipelines[src0->type == GGML_TYPE_F16][src1->type == GGML_TYPE_F16][dst->type == GGML_TYPE_F16];
         }
         case GGML_OP_DIV:
         {
+            if (ggml_are_same_shape(src0, src1) && ggml_is_contiguous(src0) && ggml_is_contiguous(src1) && ggml_is_contiguous(dst) && (ggml_nelements(dst) % 4) == 0 && get_misalign_bytes(ctx, src0) == 0 && get_misalign_bytes(ctx, src1) == 0 && get_misalign_bytes(ctx, dst) == 0 && (ggml_vk_tensor_buffer_offset(ctx, src0) % 16) == 0 && (ggml_vk_tensor_buffer_offset(ctx, src1) % 16) == 0 && (ggml_vk_tensor_buffer_offset(ctx, dst) % 16) == 0) {
+                return ctx->device->pipeline_div_contig[src0->type == GGML_TYPE_F16][src1->type == GGML_TYPE_F16][dst->type == GGML_TYPE_F16];
+            }
             auto pipelines = ggml_are_same_shape(src0, src1) ? ctx->device->pipeline_div_norepeat : ctx->device->pipeline_div;
             return pipelines[src0->type == GGML_TYPE_F16][src1->type == GGML_TYPE_F16][dst->type == GGML_TYPE_F16];
         }
@@ -8927,25 +8957,25 @@ static vk_pipeline ggml_vk_op_get_pipeline(ggml_backend_vk_context * ctx, const 
     case GGML_OP_SQR:
         if (src0->type == dst->type &&
             (src0->type == GGML_TYPE_F32 || src0->type == GGML_TYPE_F16)) {
-            return ctx->device->pipeline_sqr[dst->type == GGML_TYPE_F16];
+            return (contig_vec4 ? ctx->device->pipeline_sqr_contig : ctx->device->pipeline_sqr)[dst->type == GGML_TYPE_F16];
         }
         return nullptr;
     case GGML_OP_SQRT:
         if (src0->type == dst->type &&
             (src0->type == GGML_TYPE_F32 || src0->type == GGML_TYPE_F16)) {
-            return ctx->device->pipeline_sqrt[dst->type == GGML_TYPE_F16];
+            return (contig_vec4 ? ctx->device->pipeline_sqrt_contig : ctx->device->pipeline_sqrt)[dst->type == GGML_TYPE_F16];
         }
         return nullptr;
     case GGML_OP_SIN:
         if (src0->type == dst->type &&
             (src0->type == GGML_TYPE_F32 || src0->type == GGML_TYPE_F16)) {
-            return ctx->device->pipeline_sin[dst->type == GGML_TYPE_F16];
+            return (contig_vec4 ? ctx->device->pipeline_sin_contig : ctx->device->pipeline_sin)[dst->type == GGML_TYPE_F16];
         }
         return nullptr;
     case GGML_OP_COS:
         if (src0->type == dst->type &&
             (src0->type == GGML_TYPE_F32 || src0->type == GGML_TYPE_F16)) {
-            return ctx->device->pipeline_cos[dst->type == GGML_TYPE_F16];
+            return (contig_vec4 ? ctx->device->pipeline_cos_contig : ctx->device->pipeline_cos)[dst->type == GGML_TYPE_F16];
         }
         return nullptr;
     case GGML_OP_LOG:
@@ -8969,7 +8999,7 @@ static vk_pipeline ggml_vk_op_get_pipeline(ggml_backend_vk_context * ctx, const 
     case GGML_OP_CLAMP:
         if (src0->type == dst->type &&
             (src0->type == GGML_TYPE_F32 || src0->type == GGML_TYPE_F16)) {
-            return ctx->device->pipeline_clamp[dst->type == GGML_TYPE_F16];
+            return (contig_vec4 ? ctx->device->pipeline_clamp_contig : ctx->device->pipeline_clamp)[dst->type == GGML_TYPE_F16];
         }
         return nullptr;
     case GGML_OP_PAD:
@@ -9059,49 +9089,49 @@ static vk_pipeline ggml_vk_op_get_pipeline(ggml_backend_vk_context * ctx, const 
 
         switch (ggml_get_unary_op(dst)) {
             case GGML_UNARY_OP_EXP:
-                return ctx->device->pipeline_exp[dst->type == GGML_TYPE_F16];
+                return (contig_vec4 ? ctx->device->pipeline_exp_contig : ctx->device->pipeline_exp)[dst->type == GGML_TYPE_F16];
             case GGML_UNARY_OP_EXPM1:
-                return ctx->device->pipeline_expm1[dst->type == GGML_TYPE_F16];
+                return (contig_vec4 ? ctx->device->pipeline_expm1_contig : ctx->device->pipeline_expm1)[dst->type == GGML_TYPE_F16];
             case GGML_UNARY_OP_ELU:
-                return ctx->device->pipeline_elu[dst->type == GGML_TYPE_F16];
+                return (contig_vec4 ? ctx->device->pipeline_elu_contig : ctx->device->pipeline_elu)[dst->type == GGML_TYPE_F16];
             case GGML_UNARY_OP_SILU:
-                return ctx->device->pipeline_silu[dst->type == GGML_TYPE_F16];
+                return (contig_vec4 ? ctx->device->pipeline_silu_contig : ctx->device->pipeline_silu)[dst->type == GGML_TYPE_F16];
             case GGML_UNARY_OP_GELU:
-                return ctx->device->pipeline_gelu[dst->type == GGML_TYPE_F16];
+                return (contig_vec4 ? ctx->device->pipeline_gelu_contig : ctx->device->pipeline_gelu)[dst->type == GGML_TYPE_F16];
             case GGML_UNARY_OP_GELU_ERF:
-                return ctx->device->pipeline_gelu_erf[dst->type == GGML_TYPE_F16];
+                return (contig_vec4 ? ctx->device->pipeline_gelu_erf_contig : ctx->device->pipeline_gelu_erf)[dst->type == GGML_TYPE_F16];
             case GGML_UNARY_OP_GELU_QUICK:
-                return ctx->device->pipeline_gelu_quick[dst->type == GGML_TYPE_F16];
+                return (contig_vec4 ? ctx->device->pipeline_gelu_quick_contig : ctx->device->pipeline_gelu_quick)[dst->type == GGML_TYPE_F16];
             case GGML_UNARY_OP_RELU:
-                return ctx->device->pipeline_relu[dst->type == GGML_TYPE_F16];
+                return (contig_vec4 ? ctx->device->pipeline_relu_contig : ctx->device->pipeline_relu)[dst->type == GGML_TYPE_F16];
             case GGML_UNARY_OP_XIELU:
-                return ctx->device->pipeline_xielu[dst->type == GGML_TYPE_F16];
+                return (contig_vec4 ? ctx->device->pipeline_xielu_contig : ctx->device->pipeline_xielu)[dst->type == GGML_TYPE_F16];
             case GGML_UNARY_OP_NEG:
-                return ctx->device->pipeline_neg[dst->type == GGML_TYPE_F16];
+                return (contig_vec4 ? ctx->device->pipeline_neg_contig : ctx->device->pipeline_neg)[dst->type == GGML_TYPE_F16];
             case GGML_UNARY_OP_TANH:
-                return ctx->device->pipeline_tanh[dst->type == GGML_TYPE_F16];
+                return (contig_vec4 ? ctx->device->pipeline_tanh_contig : ctx->device->pipeline_tanh)[dst->type == GGML_TYPE_F16];
             case GGML_UNARY_OP_SIGMOID:
-                return ctx->device->pipeline_sigmoid[dst->type == GGML_TYPE_F16];
+                return (contig_vec4 ? ctx->device->pipeline_sigmoid_contig : ctx->device->pipeline_sigmoid)[dst->type == GGML_TYPE_F16];
             case GGML_UNARY_OP_HARDSIGMOID:
-                return ctx->device->pipeline_hardsigmoid[dst->type == GGML_TYPE_F16];
+                return (contig_vec4 ? ctx->device->pipeline_hardsigmoid_contig : ctx->device->pipeline_hardsigmoid)[dst->type == GGML_TYPE_F16];
             case GGML_UNARY_OP_HARDSWISH:
-                return ctx->device->pipeline_hardswish[dst->type == GGML_TYPE_F16];
+                return (contig_vec4 ? ctx->device->pipeline_hardswish_contig : ctx->device->pipeline_hardswish)[dst->type == GGML_TYPE_F16];
             case GGML_UNARY_OP_ABS:
-                return ctx->device->pipeline_abs[dst->type == GGML_TYPE_F16];
+                return (contig_vec4 ? ctx->device->pipeline_abs_contig : ctx->device->pipeline_abs)[dst->type == GGML_TYPE_F16];
             case GGML_UNARY_OP_SOFTPLUS:
-                return ctx->device->pipeline_softplus[dst->type == GGML_TYPE_F16];
+                return (contig_vec4 ? ctx->device->pipeline_softplus_contig : ctx->device->pipeline_softplus)[dst->type == GGML_TYPE_F16];
             case GGML_UNARY_OP_STEP:
-                return ctx->device->pipeline_step[dst->type == GGML_TYPE_F16];
+                return (contig_vec4 ? ctx->device->pipeline_step_contig : ctx->device->pipeline_step)[dst->type == GGML_TYPE_F16];
             case GGML_UNARY_OP_ROUND:
-                return ctx->device->pipeline_round[dst->type == GGML_TYPE_F16];
+                return (contig_vec4 ? ctx->device->pipeline_round_contig : ctx->device->pipeline_round)[dst->type == GGML_TYPE_F16];
             case GGML_UNARY_OP_CEIL:
-                return ctx->device->pipeline_ceil[dst->type == GGML_TYPE_F16];
+                return (contig_vec4 ? ctx->device->pipeline_ceil_contig : ctx->device->pipeline_ceil)[dst->type == GGML_TYPE_F16];
             case GGML_UNARY_OP_FLOOR:
-                return ctx->device->pipeline_floor[dst->type == GGML_TYPE_F16];
+                return (contig_vec4 ? ctx->device->pipeline_floor_contig : ctx->device->pipeline_floor)[dst->type == GGML_TYPE_F16];
             case GGML_UNARY_OP_TRUNC:
-                return ctx->device->pipeline_trunc[dst->type == GGML_TYPE_F16];
+                return (contig_vec4 ? ctx->device->pipeline_trunc_contig : ctx->device->pipeline_trunc)[dst->type == GGML_TYPE_F16];
             case GGML_UNARY_OP_SGN:
-                return ctx->device->pipeline_sgn[dst->type == GGML_TYPE_F16];
+                return (contig_vec4 ? ctx->device->pipeline_sgn_contig : ctx->device->pipeline_sgn)[dst->type == GGML_TYPE_F16];
             default:
                 break;
         }
@@ -9403,7 +9433,7 @@ static vk_pipeline ggml_vk_op_get_pipeline(ggml_backend_vk_context * ctx, const 
     case GGML_OP_LEAKY_RELU:
         if (src0->type == dst->type &&
             (src0->type == GGML_TYPE_F32 || src0->type == GGML_TYPE_F16)) {
-            return ctx->device->pipeline_leaky_relu[dst->type == GGML_TYPE_F16];
+            return (contig_vec4 ? ctx->device->pipeline_leaky_relu_contig : ctx->device->pipeline_leaky_relu)[dst->type == GGML_TYPE_F16];
         }
         return nullptr;
     case GGML_OP_CONV_2D:

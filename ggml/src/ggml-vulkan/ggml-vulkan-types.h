@@ -810,12 +810,16 @@ struct vk_device_struct {
     // [src0 0=fp32,1=fp16][src1 0=fp32,1=fp16][dst 0=fp32,1=fp16]
     vk_pipeline pipeline_add[2][2][2];
     vk_pipeline pipeline_add_norepeat[2][2][2];
+    vk_pipeline pipeline_add_contig[2][2][2];
     vk_pipeline pipeline_sub[2][2][2];
     vk_pipeline pipeline_sub_norepeat[2][2][2];
     vk_pipeline pipeline_mul[2][2][2];
     vk_pipeline pipeline_mul_norepeat[2][2][2];
     vk_pipeline pipeline_div[2][2][2];
     vk_pipeline pipeline_div_norepeat[2][2][2];
+    vk_pipeline pipeline_sub_contig[2][2][2];
+    vk_pipeline pipeline_mul_contig[2][2][2];
+    vk_pipeline pipeline_div_contig[2][2][2];
     vk_pipeline pipeline_add_rms[2][2][2];
     vk_pipeline pipeline_add_rms_norepeat[2][2][2];
 
@@ -831,7 +835,7 @@ struct vk_device_struct {
     vk_pipeline pipeline_log[2];
     vk_pipeline pipeline_tri[2];
     vk_pipeline pipeline_diag[2];
-    vk_pipeline pipeline_clamp[2];
+    vk_pipeline pipeline_clamp[2], pipeline_clamp_contig[2];
     vk_pipeline pipeline_pad_f32;
     vk_pipeline pipeline_pad_reflect_1d_f32;
     vk_pipeline pipeline_roll_f32;
@@ -864,32 +868,32 @@ struct vk_device_struct {
     vk_pipeline pipeline_l2_norm_f32;
 
     // [src/dst 0=fp32,1=fp16]
-    vk_pipeline pipeline_exp[2];
-    vk_pipeline pipeline_expm1[2];
-    vk_pipeline pipeline_elu[2];
-    vk_pipeline pipeline_gelu[2];
-    vk_pipeline pipeline_gelu_erf[2];
-    vk_pipeline pipeline_gelu_quick[2];
-    vk_pipeline pipeline_silu[2];
-    vk_pipeline pipeline_relu[2];
-    vk_pipeline pipeline_sqr[2];
-    vk_pipeline pipeline_sqrt[2];
-    vk_pipeline pipeline_sin[2];
-    vk_pipeline pipeline_cos[2];
-    vk_pipeline pipeline_xielu[2];
-    vk_pipeline pipeline_neg[2];
-    vk_pipeline pipeline_tanh[2];
-    vk_pipeline pipeline_sigmoid[2];
-    vk_pipeline pipeline_hardsigmoid[2];
-    vk_pipeline pipeline_hardswish[2];
-    vk_pipeline pipeline_abs[2];
-    vk_pipeline pipeline_softplus[2];
-    vk_pipeline pipeline_step[2];
-    vk_pipeline pipeline_round[2];
-    vk_pipeline pipeline_ceil[2];
-    vk_pipeline pipeline_floor[2];
-    vk_pipeline pipeline_trunc[2];
-    vk_pipeline pipeline_sgn[2];
+    vk_pipeline pipeline_exp[2], pipeline_exp_contig[2];
+    vk_pipeline pipeline_expm1[2], pipeline_expm1_contig[2];
+    vk_pipeline pipeline_elu[2], pipeline_elu_contig[2];
+    vk_pipeline pipeline_gelu[2], pipeline_gelu_contig[2];
+    vk_pipeline pipeline_gelu_erf[2], pipeline_gelu_erf_contig[2];
+    vk_pipeline pipeline_gelu_quick[2], pipeline_gelu_quick_contig[2];
+    vk_pipeline pipeline_silu[2], pipeline_silu_contig[2];
+    vk_pipeline pipeline_relu[2], pipeline_relu_contig[2];
+    vk_pipeline pipeline_sqr[2], pipeline_sqr_contig[2];
+    vk_pipeline pipeline_sqrt[2], pipeline_sqrt_contig[2];
+    vk_pipeline pipeline_sin[2], pipeline_sin_contig[2];
+    vk_pipeline pipeline_cos[2], pipeline_cos_contig[2];
+    vk_pipeline pipeline_xielu[2], pipeline_xielu_contig[2];
+    vk_pipeline pipeline_neg[2], pipeline_neg_contig[2];
+    vk_pipeline pipeline_tanh[2], pipeline_tanh_contig[2];
+    vk_pipeline pipeline_sigmoid[2], pipeline_sigmoid_contig[2];
+    vk_pipeline pipeline_hardsigmoid[2], pipeline_hardsigmoid_contig[2];
+    vk_pipeline pipeline_hardswish[2], pipeline_hardswish_contig[2];
+    vk_pipeline pipeline_abs[2], pipeline_abs_contig[2];
+    vk_pipeline pipeline_softplus[2], pipeline_softplus_contig[2];
+    vk_pipeline pipeline_step[2], pipeline_step_contig[2];
+    vk_pipeline pipeline_round[2], pipeline_round_contig[2];
+    vk_pipeline pipeline_ceil[2], pipeline_ceil_contig[2];
+    vk_pipeline pipeline_floor[2], pipeline_floor_contig[2];
+    vk_pipeline pipeline_trunc[2], pipeline_trunc_contig[2];
+    vk_pipeline pipeline_sgn[2], pipeline_sgn_contig[2];
 
     // fused UNARY+MUL pipelines: [op][f16][norepeat][op_on_b]
     vk_pipeline pipeline_unary_mul[4][2][2][2];
@@ -911,7 +915,7 @@ struct vk_device_struct {
     vk_pipeline pipeline_geglu_erf[2];
     vk_pipeline pipeline_geglu_quick[2];
 
-    vk_pipeline pipeline_leaky_relu[2];
+    vk_pipeline pipeline_leaky_relu[2], pipeline_leaky_relu_contig[2];
     vk_pipeline pipeline_silu_back_f32;
     vk_pipeline pipeline_diag_mask_inf_f32;
     vk_pipeline pipeline_soft_max_f32, pipeline_soft_max_f32_f16;
